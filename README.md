@@ -65,4 +65,5 @@ python cron_generate_groq.py
 This script handles rate limits elegantly and prepares data in `.jsonl` format.
 
 ## 📄 License
-This project is for educational purposes. All JEE trademarks belong to the National Testing Agency (NTA).
+This project is for educational purposes. All JEE trademarks belong to theNishantSinghRaghuvanshi
+
