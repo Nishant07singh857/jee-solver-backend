@@ -1,0 +1,62 @@
+# Keep the build context small and secret-free (P2, 2026-12-23;
+# P3 re-audit additions marked).
+# Credentials are supplied at run time via environment variables only
+# (see Dockerfile header); nothing secret may enter the image.
+.env
+.env.*
+!.env.example
+.envrc
+serviceAccountKey.json
+*serviceAccount*.json
+
+# Credential material of any shape (P3).
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Python junk / local environments (venv is rebuilt in the image)
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.coverage
+coverage.xml
+htmlcov
+venv
+.venv
+
+# Not needed at runtime: tests, CI, deploy-time Firebase config.
+# firestore.rules / firebase.json are applied via the Firebase
+# console/CLI by the owner, not served by this API.
+# Owner-run scripts (migrations, question generation, RAG index
+# building) run from a repo checkout, not from this image (P3);
+# the Dockerfile only copies main.py + app/ in any case.
+tests
+.github
+firestore.rules
+firebase.json
+pytest.ini
+requirements-dev.txt
+scripts
+generate_questions.py
+build_brain.py
+check_db.py
+package.json
+
+# Docs are not needed to build or run (P3).
+*.md
+
+# ~89 MB of PDFs live in Git LFS / a mounted volume, not the image
+# (mount at /app/knowledge_base if a deployment needs them).
+knowledge_base
+faiss_index
+
+# VCS / editor / OS junk
+.git
+.vscode
+.idea
+.DS_Store
+*.log
+node_modules
