@@ -374,6 +374,7 @@ def test_every_route_smoke_auth(client):
                 assert resp.status_code == 200, (method, path)
             else:
                 assert resp.status_code == 401, (method, path, resp.status_code)
-    # All 39 routes exercised (3 public + 36 protected; +5 battle,
-    # +3 assessment, +1 ready in P3).
-    assert len(seen) == 39, seen
+    # All 43 paths exercised (3 public + 41 protected routes; +5
+    # battle, +3 assessment, +1 ready in P3; +4 notifications L20
+    # -- GET+PUT share one path -- +1 metrics L19).
+    assert len(seen) == 43, seen

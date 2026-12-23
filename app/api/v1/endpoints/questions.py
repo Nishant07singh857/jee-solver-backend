@@ -1,10 +1,12 @@
 import os, json, requests, logging
 from typing import Annotated, List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from fastapi.responses import JSONResponse
 
 from app.core.rate_limit import (
     enforce_heavy_llm_rate_limit,
     enforce_llm_rate_limit,
+    enforce_read_rate_limit,
     enforce_write_rate_limit,
 )
 from pydantic import BaseModel, Field
@@ -194,6 +196,18 @@ def _enrichment_prompt(question_data: Dict[str, Any]) -> str:
     Output ONLY a JSON object with keys: "hint", "explanation".
     """
 
+def _max_output_tokens() -> int:
+    """Hard cap on AI output tokens (guide L10/L21: bill protection).
+
+    Env-tunable, fail-safe bounded so a bad value can neither remove
+    the cap nor make every call useless.
+    """
+    try:
+        return max(128, min(int(os.getenv("AI_MAX_OUTPUT_TOKENS", "2048")), 8192))
+    except (TypeError, ValueError):
+        return 2048
+
+
 def _llm_call(prompt: str, timeout_sec: int = 90, force_json: bool = False) -> dict:
     timeout_sec = max(5, min(int(timeout_sec), 120))
     import random
@@ -208,7 +222,8 @@ def _llm_call(prompt: str, timeout_sec: int = 90, force_json: bool = False) -> d
             payload = {
                 "model": "llama-3.3-70b-versatile",
                 "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.7
+                "temperature": 0.7,
+                "max_tokens": _max_output_tokens(),
             }
             if force_json:
                 payload["response_format"] = {"type": "json_object"}
@@ -228,7 +243,8 @@ def _llm_call(prompt: str, timeout_sec: int = 90, force_json: bool = False) -> d
         resp = SESSION.post(
             GEMINI_MODEL_URL,
             headers={"x-goog-api-key": _get_key()},
-            json={"contents":[{"parts":[{"text": prompt}]}]},
+            json={"contents": [{"parts": [{"text": prompt}]}],
+                      "generationConfig": {"maxOutputTokens": _max_output_tokens()}},
             timeout=timeout_sec,
         )
         resp.raise_for_status()
@@ -358,8 +374,21 @@ def enrich_and_save_questions(questions: List[Dict[str, Any]]):
 
 # ---------- Endpoints ----------
 @router.get("/topics")
-def list_topics(subject: str = Query(..., pattern="^(Physics|Chemistry|Maths)$")):
-    return {"subject": subject, "topics": NTA_SYLLABUS.get(subject, [])}
+def list_topics(
+    subject: str = Query(..., pattern="^(Physics|Chemistry|Maths)$"),
+    current_user: dict = Depends(enforce_read_rate_limit),
+):
+    # Static syllabus data, identical for every caller (L16): the one
+    # authenticated response allowed a Cache-Control. ``private``
+    # because the route requires a token -- browser cache only, never
+    # a shared/CDN cache. Syllabus changes ship with a deploy, so a
+    # 1-hour TTL needs no invalidation hook. The middleware keeps
+    # this header only for this allowlisted path (main.py).
+    return JSONResponse(
+        content={"subject": subject,
+                 "topics": NTA_SYLLABUS.get(subject, [])},
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 @router.post("/generate-quiz")
 def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, current_user: dict = Depends(enforce_heavy_llm_rate_limit)):

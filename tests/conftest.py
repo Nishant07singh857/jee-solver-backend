@@ -250,6 +250,7 @@ for _p in _patchers:
     _p.start()
 
 import main  # noqa: E402
+from app.core.cache import reset_cache  # noqa: E402
 from app.core.rate_limit import reset_rate_limits  # noqa: E402
 
 
@@ -257,8 +258,10 @@ from app.core.rate_limit import reset_rate_limits  # noqa: E402
 def _reset_state():
     fake_db.seed()
     reset_rate_limits()
+    reset_cache()
     yield
     reset_rate_limits()
+    reset_cache()
 
 
 @pytest.fixture()

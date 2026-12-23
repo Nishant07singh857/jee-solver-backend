@@ -234,7 +234,9 @@ def test_route_inventory_all_protected_except_root_and_health():
     assert sorted(public) == ["/", "/api/v1/health", "/api/v1/ready"]
     # 23 (P1) + session/sync, store/catalog, profile/avatar,
     # mock/start, mock/submit (P2); mock-claim kept as retired 410.
-    assert len(protected) == 36, protected  # +5 battle, +3 assessment (P3)
+    # +5 battle, +3 assessment (P3); +4 notifications (L20),
+    # +1 metrics (L19).
+    assert len(protected) == 41, protected
     assert "/api/v1/auth/signup" not in protected + public
 
 

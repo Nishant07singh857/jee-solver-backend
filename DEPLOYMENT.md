@@ -46,23 +46,38 @@ participants). They do not deploy themselves.
 
 ## 3. Environment variables (hosting secret/env store)
 
-Set every variable from `.env.example`. Production essentials:
+Every variable the code reads (verified against `main.py` and
+`app/core/*`; `.env.example` mirrors this list). "Test vs live":
+there is no separate test-mode switch in code — a test/staging
+deployment is simply a separate deployment with its own Firebase
+project, its own AI keys and `APP_ENV` not set to `production`.
+Never point a test deployment at the live Firebase project: the
+Admin credential has full database access.
 
-- `APP_ENV=production` (tightens startup validation: https CORS
-  origins only, no localhost, no wildcard — the app refuses to
-  start otherwise).
-- `FIREBASE_SERVICE_ACCOUNT_JSON` (secret store only, see §1).
-- `GEMINI_API_KEY`, optionally `GROQ_API_KEY`.
-- `ALLOWED_ORIGINS=https://<your-frontend-domain>` (explicit
-  origins, comma-separated; `*` is ignored/rejected).
-- `LOG_LEVEL=INFO` (raise to `WARNING` if log volume costs bite;
-  every line carries the request id, see README "Observability").
-- Rate-limit / upload / timeout variables only if you are changing
-  the defaults documented in `.env.example`.
+| Variable | Required | Secret? | Where it is set | Test vs live |
+|---|---|---|---|---|
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | one of these two | **yes — full DB access** | hosting secret store, runtime only | separate key per Firebase project; test project key in test deploy only |
+| `GOOGLE_APPLICATION_CREDENTIALS` | one of these two | path only, file is secret | runtime env; file mounted outside repo/image | same rule as above |
+| `GEMINI_API_KEY` | yes, for AI routes | **yes** | secret store, runtime | use a separate key/quota for test so load tests cannot burn live quota |
+| `GROQ_API_KEY` | no (quiz/chat fallback) | **yes** | secret store, runtime | separate key for test, same reason |
+| `REDIS_URL` | before >1 instance/worker | **yes** (contains password) | secret store, runtime | separate Redis (or DB index) per environment |
+| `SENTRY_DSN` | no (off when unset) | treat as secret | secret store, runtime | separate Sentry project/environment per deploy |
+| `ALLOWED_ORIGINS` | in production | no | runtime env | test: test frontend origin; live: exact live https origin(s), no wildcard |
+| `APP_ENV` | `production` on live | no | runtime env | `development`/`test` elsewhere; production tightens startup validation |
+| `LOG_LEVEL` | no (default `INFO`) | no | runtime env | `DEBUG` locally only; `INFO`/`WARNING` live |
+| `HEALTH_DEEP_CHECK` | no (default off) | no | runtime env | enable on live if the platform has a readiness probe (runbook §9) |
+| `LLM_RATE_LIMIT_MAX_REQUESTS` / `_WINDOW_SECONDS` / `_HEAVY_WEIGHT` | no (20 / 600 / 4) | no | runtime env | raise only in test; live values are the abuse/cost ceiling |
+| `WRITE_RATE_LIMIT_*` / `READ_RATE_LIMIT_*` | no (120/60s, 300/60s) | no | runtime env | same in both unless testing limits |
+| `MAX_IMAGE_UPLOAD_MB` / `MAX_IMAGE_UPLOAD_BYTES` / `MAX_IMAGE_PIXELS` | no (10 MB / — / 25 MP) | no | runtime env | same in both |
+| `MAX_REQUEST_BODY_BYTES` | no (12 MB; JSON capped 256 KB) | no | runtime env | same in both |
+| `GEMINI_TIMEOUT_SECONDS` | no (60) | no | runtime env | same in both |
+| `FAISS_INDEX_PATH` | no (RAG off when unset) | no, but the index is trusted code-adjacent data (pickle) | runtime env + mounted index | only an index you built; never download one |
 
 Startup validates the environment and fails fast with variable
 **names** (never values) if something is wrong — a crash loop on
-first deploy usually means this list, read the logs.
+first deploy usually means this list, read the logs. There are no
+payment keys: coins are earned, never bought, so no test/live
+payment mode exists to configure.
 
 ## 4. Redis (required before scaling past one instance)
 
@@ -150,3 +165,126 @@ tests mock everything and need no PDFs.
 - Pre-existing unlock holders of those items from before they were
   marked coming-soon: decide refund/compensation; their unlock
   records still exist.
+
+## 9. Runbooks — running it after launch (owner setup)
+
+The code ships the hooks (health/readiness endpoints, structured
+logs with request ids, env-gated Sentry). The alerting itself lives
+in the owner's monitoring accounts and does not exist until set up
+below. Nothing in this section is verified live yet.
+
+### 9.1 Uptime / monitoring alerts
+
+- **Liveness:** point an external uptime monitor (UptimeRobot,
+  Better Stack, platform health check — owner's choice) at
+  `GET https://<backend-domain>/api/v1/health` every 1–5 minutes.
+  It is public, cheap and calls no external service, so a failure
+  means the process/platform is down, not that Firebase is slow.
+  Alert when it fails 2–3 checks in a row (avoid paging on one
+  blip); also monitor the frontend root URL the same way.
+- **Readiness (optional, deeper):** set `HEALTH_DEEP_CHECK=true`
+  and monitor `GET /api/v1/ready` separately if you want an alert
+  when Firestore or Redis is unreachable (503, check names only).
+  Do **not** wire load-balancer liveness to deep `/ready`: a
+  Firebase outage would then restart healthy instances. Keep LB
+  liveness on `/health`; use `/ready` for alerting or a platform
+  readiness probe only. Note deep checks cost a Firestore read per
+  hit — keep the interval ≥1 minute.
+- **What health cannot see:** AI provider outage/quota exhaustion
+  (health stays green while every doubt fails), rising 429s, and
+  slow responses. Cover those with the error-rate alert in §9.3
+  and by watching provider quota in the Gemini/Groq consoles.
+  `aiKeyConfigured: missing` in deep `/ready` is the one AI signal
+  available — alert if it ever appears in production.
+
+### 9.2 Logging: search and retention
+
+- Logs go to **stdout** as structured lines:
+  `time level logger [req=<request-id>] message`, level via
+  `LOG_LEVEL` (default `INFO`). Every response carries
+  `X-Request-ID`; a student reporting a failure can be traced by
+  searching the platform log viewer for that id. Query strings are
+  never logged; request bodies, tokens and uids are not logged.
+- Search recipes in the platform viewer: `req=<id>` for one
+  request; `ERROR` / `Unhandled error` for crashes; `429` volume
+  for abuse or a too-tight limit; `Redis rate-limit store
+  unavailable` means rate limiting has fallen back to per-instance
+  (fix Redis before scaling); startup `Invalid environment
+  configuration` names the offending variables.
+- **Retention is the platform's setting, not the app's.** Owner:
+  set log retention deliberately (e.g. 30 days) in the hosting
+  provider; the default on some platforms is hours, which is too
+  short to investigate a student complaint. Logs contain no
+  secrets by design, but treat exports as internal anyway.
+
+### 9.3 Error tracking alerts (Sentry)
+
+- Backend: set `SENTRY_DSN`; frontend: set
+  `NEXT_PUBLIC_SENTRY_DSN` **at build time** (it is inlined into
+  the bundle; changing it means rebuilding — and the frontend
+  Docker build must receive it as a build arg). Unset on either
+  side = fully off, no SDK load, no network call. Events are
+  PII-scrubbed in code (`send_default_pii=False`, auth/cookie
+  headers, query string, body and user removed).
+- Owner setup in Sentry: one project per side (or one project,
+  two environments — but keep test and live in separate
+  environments), then alert rules: (a) any **new** issue in
+  production → notify immediately; (b) error volume spike
+  (e.g. >20 events in 10 minutes, tune after a week of baseline);
+  (c) regression (resolved issue reappears). Route alerts to a
+  channel a human actually reads; an unread alert is no alert.
+- Verify once after setup: trigger a harmless test error in a
+  test deployment and confirm the event arrives scrubbed and the
+  alert fires. This has not been done against a live Sentry yet.
+
+### 9.4 Storage: uploads and PDFs (current state)
+
+- **Student photo uploads are not stored.** Examiner/photo-solve
+  images are validated (real image, ≤10 MB, ≤25 megapixels, EXIF
+  stripped), sent to the model, and discarded. There is no
+  Firebase Storage usage in either repo and no uploads bucket to
+  secure, back up or clean. If a future feature needs to keep
+  uploads, that is new work: bucket + rules (owner-only paths),
+  retention/deletion policy, and a privacy note — do not bolt it
+  on silently.
+- **Textbook PDFs** (`knowledge_base/`, ~89 MB in Git history) are
+  only for the optional FAISS RAG index; they are not in the
+  Docker image and are not served to students. Owner steps if RAG
+  is ever enabled: build the index with `build_brain.py`, mount
+  index (and PDFs if needed) read-only, set `FAISS_INDEX_PATH`,
+  install the heavy RAG deps in the deployment (see
+  `requirements.txt` header). Only load an index you built —
+  loading is pickle deserialisation.
+- **Database backup:** Firestore is the only state. Owner: enable
+  Firestore scheduled backups / PITR in the Firebase console
+  (plan-dependent) and test one restore into a scratch project.
+  No backup is configured by anything in this repo; until the
+  owner enables it, a bad deploy or accidental deletion has no
+  undo. This is the single biggest "Run" gap.
+
+### 9.5 Scaling: first limit and next steps
+
+Order of limits (full reasoning in ARCHITECTURE.md "What breaks
+first at 10× traffic"):
+
+1. **Now (single instance):** one uvicorn worker, in-memory rate
+   limits. Correct and sufficient for launch-scale traffic.
+2. **First scaling step — Redis, then workers:** provision managed
+   Redis with TLS, set `REDIS_URL=rediss://…`, verify in logs that
+   the fallback warning never appears, *then* raise workers/
+   instances. Raising instances before Redis multiplies every
+   per-user AI budget by the instance count (cost/abuse hole).
+3. **AI quota before server capacity:** watch Gemini quota/billing
+   alerts; raise quota and consider caching repeated explanations
+   before adding instances — AI calls, not CPU, are the ceiling.
+4. **Firestore read cost:** when leaderboard/analytics reads show
+   up in the Firebase bill, move to pre-aggregated counters /
+   snapshot documents instead of streaming collections per request.
+5. **Battle matchmaking** contention degrades gracefully (waiting
+   expiry); revisit only if matchmaking failure rate is measured
+   high with real players online.
+
+Rollback for any deploy: redeploy the previous image/commit;
+Firestore data written by a bad deploy is why §9.4 backups matter.
+There is no feature-flag system; `coming_soon` store items and
+env-gated Sentry/RAG are the only switches.

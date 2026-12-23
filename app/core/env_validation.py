@@ -137,6 +137,21 @@ def validate_environment() -> str:
     if redis_url and urlparse(redis_url).scheme not in ("redis", "rediss"):
         errors.append("REDIS_URL must start with redis:// or rediss://")
 
+    # 0 is meaningful here (leaderboard cache off), so this one is
+    # validated separately from _POSITIVE_INT_VARS.
+    cache_ttl = os.getenv("LEADERBOARD_CACHE_TTL_SECONDS", "").strip()
+    if cache_ttl:
+        try:
+            if not (0 <= int(cache_ttl) <= 3600):
+                errors.append(
+                    "LEADERBOARD_CACHE_TTL_SECONDS must be between "
+                    "0 and 3600"
+                )
+        except ValueError:
+            errors.append(
+                "LEADERBOARD_CACHE_TTL_SECONDS must be an integer"
+            )
+
     deep = os.getenv("HEALTH_DEEP_CHECK", "").strip().lower()
     if deep and deep not in ("1", "true", "yes", "0", "false", "no"):
         errors.append("HEALTH_DEEP_CHECK must be true or false")

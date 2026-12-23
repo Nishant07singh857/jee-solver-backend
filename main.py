@@ -1,19 +1,26 @@
 import contextvars
+import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.auth import get_current_user
+from app.core.cache import cache_stats
 from app.core.env_validation import validate_environment
 from app.core.error_tracking import init_error_tracking
 from app.core.firebase_init import init_firebase
+from app.core.rate_limit import enforce_read_rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +79,7 @@ app = FastAPI(
     openapi_url=None,
 )
 
-from app.api.v1.endpoints import questions, solutions, progress, ml, mentor, examiner, users, rag_features, assessment
+from app.api.v1.endpoints import questions, solutions, progress, ml, mentor, examiner, users, rag_features, assessment, notifications
 
 
 def get_allowed_origins() -> list:
@@ -104,7 +111,7 @@ app.add_middleware(
     allow_origins=_allowed_origins,
     # Credentials are only ever sent to the explicit origins above.
     allow_credentials=bool(_allowed_origins),
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["Retry-After", "X-Request-ID"],
 )
@@ -119,6 +126,44 @@ app.add_middleware(
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _JSON_BODY_LIMIT = 256 * 1024
+
+# The only authenticated response a handler may mark cacheable (L16):
+# the static syllabus topics list -- identical for every caller, no
+# user data. Everything else under /api/ stays no-store, and a
+# handler-set Cache-Control anywhere else is stripped below.
+_CACHEABLE_PATHS = frozenset({"/api/v1/questions/topics"})
+
+# --- Aggregate request metrics (L19) -----------------------------------
+# Counters only: method + status class + latency totals. No paths
+# (they can carry uids/battle ids), no uids, no IPs -- so the
+# authenticated /api/v1/metrics signal cannot leak PII. Per-instance;
+# a multi-instance deploy sums across instances or scrapes each one.
+_metrics_lock = threading.Lock()
+_metrics_started = time.monotonic()
+_metrics = {
+    "requests": 0,
+    "by_status_class": {"2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0},
+    "by_method": {},
+    "rate_limited": 0,
+    "latency_ms_total": 0.0,
+}
+
+
+def _record_metric(method: str, status: int, latency_ms: float) -> None:
+    if not status:
+        return
+    with _metrics_lock:
+        _metrics["requests"] += 1
+        status_class = f"{status // 100}xx"
+        if status_class in _metrics["by_status_class"]:
+            _metrics["by_status_class"][status_class] += 1
+        method = (method or "-").upper()[:10]
+        _metrics["by_method"][method] = (
+            _metrics["by_method"].get(method, 0) + 1
+        )
+        if status == 429:
+            _metrics["rate_limited"] += 1
+        _metrics["latency_ms_total"] += latency_ms
 
 
 def _body_limit(headers: dict) -> int:
@@ -162,14 +207,25 @@ class SecurityMiddleware:
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 status_holder["status"] = message["status"]
+                # Handler-set Cache-Control survives only on the
+                # allowlisted static-data path (and only on 200);
+                # everywhere else it is stripped and replaced with
+                # no-store below, so private data can never become
+                # cacheable by a stray header in a handler.
+                keep_cache_control = (
+                    scope.get("path", "") in _CACHEABLE_PATHS
+                    and message["status"] == 200
+                )
                 raw = [
                     (k, v) for k, v in message.get("headers", [])
                     if k.lower() not in (
                         b"x-content-type-options", b"x-frame-options",
                         b"referrer-policy", b"content-security-policy",
-                        b"x-request-id", b"cache-control",
+                        b"x-request-id",
                         b"strict-transport-security",
                     )
+                    and (keep_cache_control
+                         or k.lower() != b"cache-control")
                 ]
                 extra = [
                     (b"x-content-type-options", b"nosniff"),
@@ -179,7 +235,10 @@ class SecurityMiddleware:
                      b"default-src 'none'; frame-ancestors 'none'"),
                     (b"x-request-id", request_id.encode()),
                 ]
-                if scope.get("path", "").startswith("/api/"):
+                if scope.get("path", "").startswith("/api/") and not (
+                    keep_cache_control
+                    and any(k.lower() == b"cache-control" for k, _ in raw)
+                ):
                     extra.append((b"cache-control", b"no-store"))
                 forwarded_proto = headers.get(
                     "x-forwarded-proto", ""
@@ -225,7 +284,11 @@ class SecurityMiddleware:
 
         try:
             if too_large:
-                body = b'{"detail":"Request body too large."}'
+                body = json.dumps({
+                    "detail": "Request body too large.",
+                    "code": "payload_too_large",
+                    "requestId": request_id,
+                }).encode()
                 await send_with_headers({
                     "type": "http.response.start",
                     "status": 413,
@@ -239,11 +302,16 @@ class SecurityMiddleware:
             else:
                 await self.app(scope, replay_receive, send_with_headers)
         finally:
+            latency_ms = (time.monotonic() - started) * 1000
+            _record_metric(
+                scope.get("method", "-"), status_holder["status"],
+                latency_ms,
+            )
             logger.info(
                 "%s %s -> %s in %.0fms",
                 scope.get("method", "-"), scope.get("path", "-"),
                 status_holder["status"] or "-",
-                (time.monotonic() - started) * 1000,
+                latency_ms,
             )
             _request_id_var.reset(token)
 
@@ -258,9 +326,47 @@ app.add_middleware(SecurityMiddleware)
 # HTTPException handler also covers endpoints that still raise
 # ``HTTPException(detail=str(e))``: any 5xx detail is replaced, while
 # deliberate 4xx messages (401/403/400/413/429) pass through unchanged.
+#
+# One error envelope everywhere (L5), additive so existing clients
+# that read only ``detail`` keep working:
+#   {"detail": <message, or validation error list for 422>,
+#    "code": <stable machine-readable code>,
+#    "requestId": <same id as the X-Request-ID header, for support>}
+# The retired mock-claim route already returns detail+code itself.
 
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException):
+_ERROR_CODES = {
+    400: "bad_request",
+    401: "unauthorized",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    409: "conflict",
+    410: "gone",
+    413: "payload_too_large",
+    422: "validation_error",
+    429: "rate_limited",
+    500: "internal_error",
+    502: "bad_gateway",
+    503: "service_unavailable",
+    504: "gateway_timeout",
+}
+
+
+def _error_body(status_code: int, detail) -> dict:
+    return {
+        "detail": detail,
+        "code": _ERROR_CODES.get(status_code, "error"),
+        "requestId": _request_id_var.get(),
+    }
+
+
+# Registered on Starlette's base class so routing-level errors
+# (unknown path 404, wrong method 405) get the same envelope as
+# handler-raised FastAPI HTTPExceptions (a subclass).
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(
+    request: Request, exc: StarletteHTTPException
+):
     if exc.status_code >= 500:
         logger.error(
             "HTTP %s on %s %s: %s",
@@ -268,13 +374,30 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         )
         return JSONResponse(
             status_code=exc.status_code,
-            content={"detail": "Internal server error. Please try again later."},
+            content=_error_body(
+                exc.status_code,
+                "Internal server error. Please try again later.",
+            ),
             headers=getattr(exc, "headers", None) or {},
         )
     return JSONResponse(
         status_code=exc.status_code,
-        content={"detail": exc.detail},
+        content=_error_body(exc.status_code, exc.detail),
         headers=getattr(exc, "headers", None) or {},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+):
+    # ``detail`` keeps FastAPI's list-of-errors shape (existing
+    # contract); the envelope fields are added around it. Error
+    # entries carry field locations and messages, never submitted
+    # values beyond what pydantic already includes.
+    return JSONResponse(
+        status_code=422,
+        content=_error_body(422, jsonable_encoder(exc.errors())),
     )
 
 
@@ -285,7 +408,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     )
     return JSONResponse(
         status_code=500,
-        content={"detail": "Internal server error. Please try again later."},
+        content=_error_body(
+            500, "Internal server error. Please try again later."
+        ),
     )
 
 
@@ -299,6 +424,7 @@ app.include_router(mentor.router, prefix="/api/v1/mentor", tags=["Mentor"], depe
 app.include_router(examiner.router, prefix="/api/v1/examiner", tags=["Examiner"], dependencies=_auth)
 app.include_router(users.router, prefix="/api/v1/users", tags=["Users"], dependencies=_auth)
 app.include_router(assessment.router, prefix="/api/v1/users", tags=["Assessment"], dependencies=_auth)
+app.include_router(notifications.router, prefix="/api/v1/users", tags=["Notifications"], dependencies=_auth)
 app.include_router(rag_features.router, prefix="/api/v1/rag", tags=["RAG Features"], dependencies=_auth)
 
 @app.get("/")
@@ -309,6 +435,35 @@ def root():
 def health_check():
     # Liveness only: koi external call nahi, LB health check yahin.
     return {"status": "ok", "message": "API is running"}
+
+
+@app.get("/api/v1/metrics")
+def metrics(current_user: dict = Depends(enforce_read_rate_limit)):
+    """Aggregate-only operational signal (L19).
+
+    Authenticated + read-rate-limited, and deliberately boring:
+    request counts by method/status class, 429 count, mean latency,
+    uptime, cache hit/miss totals. No paths, uids, IPs or config
+    values, so any signed-in user seeing it learns nothing private.
+    Per-instance counters (reset on deploy/restart); alerting should
+    scrape /health + /ready and treat this as a sanity signal, not
+    the source of truth -- Sentry (SENTRY_DSN) covers errors.
+    """
+    with _metrics_lock:
+        requests = _metrics["requests"]
+        snapshot = {
+            "requests": requests,
+            "byStatusClass": dict(_metrics["by_status_class"]),
+            "byMethod": dict(_metrics["by_method"]),
+            "rateLimited": _metrics["rate_limited"],
+            "meanLatencyMs": (
+                round(_metrics["latency_ms_total"] / requests, 1)
+                if requests else 0.0
+            ),
+        }
+    snapshot["uptimeSeconds"] = int(time.monotonic() - _metrics_started)
+    snapshot["cache"] = cache_stats()
+    return {"status": "ok", "metrics": snapshot}
 
 
 @app.get("/api/v1/ready")
