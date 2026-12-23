@@ -56,7 +56,8 @@ service cloud.firestore {
                 'ai_memory', 'mockCoinAwards', 'coinAwards',
                 'legacyCoinsMigrated', 'legacyCoinsMergedAmount',
                 'lastMockCoinAwardDate',
-                'lastAssessment', 'assessmentHistory'];
+                'lastAssessment', 'assessmentHistory',
+                'notificationPreferences'];
       }
 
       function validProfile(data) {
@@ -315,6 +316,14 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /assessmentAttempts/{docId} {
+      allow read, write: if false;
+    }
+    // notifications/{id}: in-app notification + email/push outbox
+    // (Layer 20). Server-only; clients read/mark-read their own via
+    // GET/POST /api/v1/users/notifications. Preferences live on
+    // users/{uid}.notificationPreferences (protected above) and are
+    // written only via PUT /api/v1/users/notification-preferences.
+    match /notifications/{docId} {
       allow read, write: if false;
     }
 

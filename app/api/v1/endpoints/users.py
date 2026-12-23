@@ -17,7 +17,8 @@ from app.core.ai_memory import (
     sanitize_memory_output,
     sanitize_untrusted_text,
 )
-from app.core.auth import get_current_user, require_same_uid
+from app.core.auth import require_same_uid
+from app.core.cache import cache_get, cache_set, ttl_from_env
 from app.core.gemini_client import GeminiNotConfigured, generate_text
 from app.core.rate_limit import (
     enforce_llm_rate_limit,
@@ -38,6 +39,7 @@ from app.services.battle_service import (
     score_answer,
 )
 from app.services.mock_bank import bank_by_id, load_bank, public_question
+from app.services.notification_service import notify_safely
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +60,26 @@ COIN_REWARDS = {
 # exactly one of the real battle rewards, never an arbitrary number.
 LEGACY_BATTLE_AMOUNTS = frozenset(COIN_REWARDS.values())
 MAX_STREAK = 36_500
+
+# Guide L4/L21 anti-farming: alt accounts battling each other must not
+# mint unbounded coins. Battle coin awards are capped per user per UTC
+# day (env-tunable); wins still count, only the coin award truncates.
+def _daily_battle_award(user_data: dict, award: int, now: int):
+    import datetime as _dt
+    import os as _os
+    try:
+        cap = max(0, int(_os.getenv("BATTLE_DAILY_COIN_CAP", "300")))
+    except (TypeError, ValueError):
+        cap = 300
+    today = _dt.datetime.fromtimestamp(now, _dt.timezone.utc).strftime("%Y-%m-%d")
+    earned_today = user_data.get("battleCoinsToday", 0) if user_data.get("battleCoinsDate") == today else 0
+    try:
+        earned_today = max(0, int(earned_today))
+    except (TypeError, ValueError):
+        earned_today = 0
+    allowed = max(0, min(award, cap - earned_today))
+    return allowed, {"battleCoinsDate": today, "battleCoinsToday": earned_today + allowed}
+
 
 # Store catalog: prices AND availability live ONLY here. The client
 # sends an item_id; any client-sent price/cost is ignored, so a
@@ -332,7 +354,7 @@ def session_sync(
 
 
 @router.post("/update-coins")
-def update_coins(request: UpdateCoins, current_user: dict = Depends(get_current_user)):
+def update_coins(request: UpdateCoins, current_user: dict = Depends(enforce_write_rate_limit)):
     """Award server-defined battle coins, once per finished battle.
 
     The battle document is verified server-side (participant + finished
@@ -458,7 +480,16 @@ def update_coins(request: UpdateCoins, current_user: dict = Depends(get_current_
                 "battleId": request.battleId,
             }
 
-        return _run_transaction(db, work)
+        result = _run_transaction(db, work)
+        if result.get("reason") == "battle_win":
+            notify_safely(
+                db, uid, "battle_win", "You won the battle!",
+                "Congratulations -- your battle coins have been added "
+                "to your balance.",
+                idempotency_key=f"battle:{request.battleId}",
+                link="/battle",
+            )
+        return result
     except HTTPException:
         raise
     except Exception:
@@ -548,6 +579,7 @@ def _finish_battle(transaction, db, battle_id, battle, winner_uid, reason, now):
     remaining player the winner regardless of the score so far.
     """
     scratch = battle.pop("_txn")
+    battle.pop("_justFinished", None)
     battle["status"] = "finished"
     battle["finishedAtEpoch"] = now
     battle["winnerUid"] = winner_uid
@@ -570,8 +602,10 @@ def _finish_battle(transaction, db, battle_id, battle, winner_uid, reason, now):
             coins[player_uid] = 0
             continue
         current, migration = _migration_updates(user_data)
+        award, cap_updates = _daily_battle_award(user_data, award, now)
         updates = {
             **migration,
+            **cap_updates,
             "jeeCoins": min(MAX_BALANCE, current + award),
         }
         if outcome == "battle_win":
@@ -592,6 +626,10 @@ def _finish_battle(transaction, db, battle_id, battle, winner_uid, reason, now):
         coins[player_uid] = award
     battle["coinsAwarded"] = coins
     transaction.set(db.collection("battles").document(battle_id), battle)
+    # In-memory only (set after the doc write): the caller notifies
+    # both players once, outside the transaction. Popped before any
+    # response is built, so it never reaches Firestore or clients.
+    battle["_justFinished"] = True
     return battle
 
 
@@ -676,13 +714,56 @@ def _advance_battle(db, battle_id: str, uid: str) -> dict:
         transaction.set(battle_ref, battle)
         return battle
 
-    return _run_transaction(db, work)
+    battle = _run_transaction(db, work)
+    _notify_battle_finished(db, battle_id, battle)
+    return battle
+
+
+def _notify_battle_finished(db, battle_id, battle):
+    """Layer 20: battle khatm -> dono players ko in-app notification.
+
+    Winner ko push bhi (preference on ho toh), haarne wale ko sirf
+    in-app -- push se chidhana spam hai. Email kabhi nahi
+    (notification_service ki channel policy). Idempotency key battle
+    id hai, isliye repeat advance/leave duplicate nahi bana sakta.
+    """
+    if not battle.pop("_justFinished", None):
+        return
+    winner_uid = battle.get("winnerUid")
+    for key in ("player1", "player2"):
+        player = battle.get(key)
+        if not isinstance(player, dict) or not player.get("uid"):
+            continue
+        player_uid = player["uid"]
+        if winner_uid is None:
+            notify_safely(
+                db, player_uid, "battle_result", "Battle tied",
+                "Your 1v1 battle ended in a tie. Coins have been added.",
+                idempotency_key=f"battle:{battle_id}",
+                link="/battle", push=False,
+            )
+        elif player_uid == winner_uid:
+            notify_safely(
+                db, player_uid, "battle_win", "You won the battle!",
+                "Congratulations -- your battle coins have been added "
+                "to your balance.",
+                idempotency_key=f"battle:{battle_id}",
+                link="/battle",
+            )
+        else:
+            notify_safely(
+                db, player_uid, "battle_result", "Battle finished",
+                "Your 1v1 battle has finished. Participation coins "
+                "have been added.",
+                idempotency_key=f"battle:{battle_id}",
+                link="/battle", push=False,
+            )
 
 
 @router.post("/battle/matchmake")
 def battle_matchmake(
     request: Optional[BattleMatchmake] = None,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(enforce_write_rate_limit),
 ):
     """Join the oldest fresh waiting room, or open one. No bot/rating.
 
@@ -697,13 +778,20 @@ def battle_matchmake(
         db = firestore.client()
         now = time.time()
         name = _battle_display_name(db, current_user, uid)
+        # Bounded (L21): oldest waiting rooms first, capped scan --
+        # an unbounded stream over every waiting battle would grow
+        # with abuse/abandoned rooms. Needs the composite index
+        # (status ASC, createdAtEpoch ASC) in firestore.indexes.json.
+        # Rooms without createdAtEpoch (pre-server-scoring legacy)
+        # are excluded by order_by; they are long expired anyway.
         waiting = [
             (snap.id, snap.to_dict() or {})
             for snap in db.collection("battles")
             .where("status", "==", "waiting")
+            .order_by("createdAtEpoch")
+            .limit(50)
             .stream()
         ]
-        waiting.sort(key=lambda item: item[1].get("createdAtEpoch") or 0)
 
         for battle_id, battle in waiting:
             created = battle.get("createdAtEpoch") or 0
@@ -786,7 +874,7 @@ def battle_matchmake(
 
 
 @router.get("/battle/{battle_id}")
-def battle_state(battle_id: str, current_user: dict = Depends(get_current_user)):
+def battle_state(battle_id: str, current_user: dict = Depends(enforce_read_rate_limit)):
     """Participant-only public state; lazily advances a due battle."""
     uid = current_user["uid"]
     if "/" in battle_id or len(battle_id) > 128:
@@ -816,7 +904,7 @@ def battle_state(battle_id: str, current_user: dict = Depends(get_current_user))
 def battle_answer(
     battle_id: str,
     request: BattleAnswer,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(enforce_write_rate_limit),
 ):
     """Lock and score one answer server-side.
 
@@ -956,7 +1044,7 @@ def battle_answer(
 def battle_advance(
     battle_id: str,
     request: Optional[BattleAction] = None,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(enforce_write_rate_limit),
 ):
     """Move to the next question / finish, if due. Idempotent."""
     request = request or BattleAction()
@@ -977,7 +1065,7 @@ def battle_advance(
 def battle_leave(
     battle_id: str,
     request: Optional[BattleAction] = None,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(enforce_write_rate_limit),
 ):
     """Cancel your waiting room, or forfeit a playing battle.
 
@@ -1020,7 +1108,9 @@ def battle_leave(
                 battle[opponent_key]["uid"], "forfeit", now,
             )
 
-        return _battle_state(battle_id, _run_transaction(db, work))
+        battle = _run_transaction(db, work)
+        _notify_battle_finished(db, battle_id, battle)
+        return _battle_state(battle_id, battle)
     except HTTPException:
         raise
     except Exception:
@@ -1443,7 +1533,16 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
             )
             return result
 
-        return _run_transaction(db, work)
+        result = _run_transaction(db, work)
+        notify_safely(
+            db, uid, "mock_complete", "Mock test complete",
+            f"You scored {result.get('score', 0)} "
+            f"({result.get('correct', 0)}/{result.get('total', 0)} correct) "
+            "in your mock test.",
+            idempotency_key=f"mock:{request.attemptId}",
+            link="/progress",
+        )
+        return result
     except HTTPException:
         raise
     except Exception:
@@ -1452,7 +1551,7 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
 
 
 @router.post("/mock-claim")
-def mock_claim_retired(current_user: dict = Depends(get_current_user)):
+def mock_claim_retired(current_user: dict = Depends(enforce_write_rate_limit)):
     """Retired (P2): client-asserted mock coins are no longer awarded.
 
     The old endpoint trusted the client's ``correct`` count, so a
@@ -1560,29 +1659,52 @@ def get_leaderboard(
     Authenticated only, limit capped at 100, and other users' uids are
     never returned (SEC-13); ``isCurrentUser`` replaces the uid check
     the frontend used for highlighting its own row.
+
+    Cached (L16): the raw top-N rows are identical for every caller,
+    so they are held in-process for LEADERBOARD_CACHE_TTL_SECONDS
+    (default 30, 0 disables) keyed by limit; ``isCurrentUser`` is
+    rendered per request after the lookup and the doc id used for it
+    never leaves the server. Coin changes show up within one TTL --
+    there is no cross-instance invalidation (app/core/cache.py).
+    The response itself stays ``Cache-Control: no-store`` because it
+    is per-caller.
     """
     try:
-        db = firestore.client()
-        users_ref = db.collection("users").order_by("jeeCoins", direction=firestore.Query.DESCENDING).limit(limit)
-        docs = users_ref.stream()
+        ttl = ttl_from_env("LEADERBOARD_CACHE_TTL_SECONDS", 30)
+        cache_key = f"leaderboard:{limit}"
+        rows = cache_get(cache_key) if ttl > 0 else None
+        if rows is None:
+            db = firestore.client()
+            users_ref = db.collection("users").order_by("jeeCoins", direction=firestore.Query.DESCENDING).limit(limit)
+            rows = []
+            for doc in users_ref.stream():
+                data = doc.to_dict() or {}
+                name = data.get("displayName", data.get("name", "Anonymous"))
+                if not isinstance(name, str) or not name.strip():
+                    name = "Anonymous"
+                rows.append({
+                    "docId": doc.id,
+                    "name": name.strip()[:100],
+                    "coins": _bounded_int(data.get("jeeCoins", 0)),
+                    "streak": _bounded_int(
+                        data.get("streak", 0), maximum=MAX_STREAK
+                    ),
+                    "battleWins": _bounded_int(data.get("battleWins", 0)),
+                })
+            if ttl > 0:
+                cache_set(cache_key, rows, ttl)
 
-        leaderboard = []
-        rank = 1
-        for doc in docs:
-            data = doc.to_dict() or {}
-            name = data.get("displayName", data.get("name", "Anonymous"))
-            if not isinstance(name, str) or not name.strip():
-                name = "Anonymous"
-            leaderboard.append({
+        leaderboard = [
+            {
                 "rank": rank,
-                "name": name.strip()[:100],
-                "coins": _bounded_int(data.get("jeeCoins", 0)),
-                "streak": _bounded_int(data.get("streak", 0), maximum=MAX_STREAK),
-                "battleWins": _bounded_int(data.get("battleWins", 0)),
-                "isCurrentUser": doc.id == current_user.get("uid"),
-            })
-            rank += 1
-
+                "name": row["name"],
+                "coins": row["coins"],
+                "streak": row["streak"],
+                "battleWins": row["battleWins"],
+                "isCurrentUser": row["docId"] == current_user.get("uid"),
+            }
+            for rank, row in enumerate(rows, start=1)
+        ]
         return {"leaderboard": leaderboard}
     except HTTPException:
         raise
@@ -1662,7 +1784,20 @@ def update_streak(
                 "newBalance": new_coins,
             }
 
-        return _run_transaction(db, work)
+        result = _run_transaction(db, work)
+        streak = result.get("streak")
+        if isinstance(streak, int) and streak >= 7 and (streak % 7 == 0 or streak == 30):
+            # Milestone din hi notify hota hai (roz nahi -- spam).
+            # Same-day repeat call bhi same key se dedupe ho jaati hai.
+            notify_safely(
+                db, uid, "streak_milestone",
+                f"{streak}-day streak!",
+                f"You have studied {streak} days in a row. "
+                "Keep the streak going.",
+                idempotency_key=f"streak:{streak}:{today_str}",
+                link="/dashboard",
+            )
+        return result
     except HTTPException:
         raise
     except Exception:
