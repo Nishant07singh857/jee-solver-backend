@@ -82,11 +82,19 @@ def test_mock_submit_scores_and_awards_server_side(client, db):
     start = _start(client)
     ids = [q["id"] for q in start["questions"]]
     answers = _answers_for(start, correct_ids=ids[:10], wrong_ids=ids[10:15])
+    # Client-asserted score fields are rejected outright
+    # (extra=forbid, runtime F-4) and award nothing.
     resp = client.post(
         "/api/v1/users/mock/submit",
-        # Client-asserted score fields must be ignored entirely.
         json={"attemptId": start["attemptId"], "answers": answers,
               "correct": 29, "score": 116, "coins": 999999},
+        headers=USER1,
+    )
+    assert resp.status_code == 422, resp.text
+    assert db.store["users"]["user1"]["jeeCoins"] == 100
+    resp = client.post(
+        "/api/v1/users/mock/submit",
+        json={"attemptId": start["attemptId"], "answers": answers},
         headers=USER1,
     )
     assert resp.status_code == 200, resp.text
@@ -124,7 +132,7 @@ def test_mock_submit_repeat_is_idempotent(client, db):
     body = second.json()
     assert body["alreadySubmitted"] is True
     assert body["amountAwarded"] == 0
-    assert body["coinsAwarded"] == 60
+    assert body["coinsAwarded"] == 0  # runtime F-7: authoritative 0 on resubmit
     assert body["correct"] == 5
     assert db.store["users"]["user1"]["jeeCoins"] == 160
 

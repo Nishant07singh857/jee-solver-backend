@@ -37,6 +37,11 @@ _POSITIVE_INT_VARS = {
     "WRITE_RATE_LIMIT_WINDOW_SECONDS": 86_400,
     "READ_RATE_LIMIT_MAX_REQUESTS": 100_000,
     "READ_RATE_LIMIT_WINDOW_SECONDS": 86_400,
+    "EXPLANATION_RATE_LIMIT_MAX_REQUESTS": 100_000,
+    "EXPLANATION_RATE_LIMIT_WINDOW_SECONDS": 86_400,
+    "UNAUTH_RATE_LIMIT_MAX_FAILURES": 1_000_000,
+    "UNAUTH_RATE_LIMIT_WINDOW_SECONDS": 86_400,
+    "UNAUTH_TOKEN_REPLAY_LIMIT": 100_000,
     "MAX_IMAGE_UPLOAD_BYTES": 100 * 1024 * 1024,
     "MAX_IMAGE_PIXELS": 200_000_000,
     "GEMINI_TIMEOUT_SECONDS": 600,
@@ -155,6 +160,11 @@ def validate_environment() -> str:
     deep = os.getenv("HEALTH_DEEP_CHECK", "").strip().lower()
     if deep and deep not in ("1", "true", "yes", "0", "false", "no"):
         errors.append("HEALTH_DEEP_CHECK must be true or false")
+    trust_proxy = os.getenv("TRUST_PROXY_HEADERS", "").strip().lower()
+    if trust_proxy and trust_proxy not in (
+        "1", "true", "yes", "0", "false", "no"
+    ):
+        errors.append("TRUST_PROXY_HEADERS must be true or false")
 
     sentry_dsn = os.getenv("SENTRY_DSN", "").strip()
     if sentry_dsn:

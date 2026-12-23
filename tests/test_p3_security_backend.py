@@ -79,10 +79,17 @@ def test_assessment_submit_scores_breakdown_no_coins_history(client, db):
             answers.append({"questionId": q["id"], "selectedIndex": wrong})
         # rest omitted = unattempted
     coins_before = db.store["users"]["user1"]["jeeCoins"]
+    # Client-asserted score/coins fields: rejected (extra=forbid).
     resp = client.post(
         "/api/v1/users/assessment/submit",
         json={"attemptId": start["attemptId"], "answers": answers,
               "score": 9999, "coinsAwarded": 5000},
+        headers=USER1,
+    )
+    assert resp.status_code == 422, resp.text
+    resp = client.post(
+        "/api/v1/users/assessment/submit",
+        json={"attemptId": start["attemptId"], "answers": answers},
         headers=USER1,
     )
     assert resp.status_code == 200, resp.text
@@ -460,10 +467,15 @@ def test_firestore_rules_p3_invariants():
 
 
 def test_frontend_firebase_no_hardcoded_config_no_demo_token():
+    # Runtime fix H-2: config/demo-mode logic SDK-free
+    # lib/firebaseConfig.js mein gaya; lib/firebase.js sirf
+    # Firestore jodta hai aur wahi flags re-export karta hai.
     text = (FRONTEND_ROOT / "lib" / "firebase.js").read_text()
-    assert "demo-token" not in text
-    assert "AIza" not in text  # no hardcoded API key fallback
-    assert "NEXT_PUBLIC_FIREBASE_DEMO_MODE" in text
-    assert "isProduction" in text
-    assert "firebaseConfigError" in text
-    assert "isDemoMode" in text
+    config = (FRONTEND_ROOT / "lib" / "firebaseConfig.js").read_text()
+    for blob in (text, config):
+        assert "demo-token" not in blob
+        assert "AIza" not in blob  # no hardcoded API key fallback
+        assert "firebaseConfigError" in blob
+        assert "isDemoMode" in blob
+    assert "NEXT_PUBLIC_FIREBASE_DEMO_MODE" in config
+    assert "isProduction" in config

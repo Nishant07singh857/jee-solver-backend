@@ -152,6 +152,14 @@ def test_cannot_change_opponent_score_via_payload(client, db):
         client, U2, battle_id, 0, correct,
         score=9999, player1={"uid": "user1", "score": -9999},
     )
+    # extra=forbid (runtime F-4): tamper fields are a 422 and no
+    # score moves for either player.
+    assert resp.status_code == 422
+    battle = db.store["battles"][battle_id]
+    assert battle["player1"]["score"] == 0
+    assert battle["player2"]["score"] == 0
+    # A clean answer still scores server-side.
+    resp = _answer(client, U2, battle_id, 0, correct)
     assert resp.status_code == 200
     battle = db.store["battles"][battle_id]
     assert battle["player1"]["score"] == 0

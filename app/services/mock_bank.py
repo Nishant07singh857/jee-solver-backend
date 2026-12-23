@@ -10,16 +10,20 @@ its real size. Grow the bank only with reviewed questions.
 ``public_question`` strips the answer key (``correctAnswer`` /
 ``hint`` / ``explanation``) before a question is sent to a client;
 the mock/start response never carries it, and it is revealed
-per-question only in the submit response, after scoring. Honest
-limitation (P2 QA): the same 29 questions still ship in the
-frontend bundle (``frontend/data/*Questions.json``, with answers)
-because offline-quiz / practice-JSON are client-scored practice
-features (they award no coins or rewards), so a determined user
-can look mock/battle/assessment answers up there. Battle, mock and
-assessment themselves are server-scored and scoring/coin awards
-remain server-decided (daily coin cap included); closing the
-lookup hole needs a server-only question set or server-scored
-practice — future work, not hidden.
+per-question only in the submit response, after scoring. The same
+bank also backs ``POST /questions/bank-quiz`` (practice built-in
+bank mode): online, that flow is a server session scored by
+quiz-submit, so its ``userProgress`` is server-verified like every
+other quiz. Honest limitation (P2 QA, narrowed 2026-12-23): the
+same 29 questions still ship in the frontend bundle
+(``frontend/data/*Questions.json``, with answers) for offline
+practice (offline-quiz, and built-in bank when offline/server
+unreachable — client-scored, records no progress, awards no coins
+or rewards), so a determined user can look mock/battle/assessment
+answers up there. Battle, mock, assessment and online bank quizzes
+are server-scored and scoring/coin awards remain server-decided
+(daily coin cap included); closing the lookup hole entirely needs
+a server-only question set — future work, not hidden.
 """
 
 from __future__ import annotations

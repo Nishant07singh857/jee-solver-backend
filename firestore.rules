@@ -318,6 +318,17 @@ service cloud.firestore {
     match /assessmentAttempts/{docId} {
       allow read, write: if false;
     }
+    // quizSessions/{id}: server-scored quiz sessions -- the answer
+    // key lives here, so clients get nothing (runtime F-1). Scoring
+    // via POST /api/v1/questions/quiz-submit only.
+    match /quizSessions/{docId} {
+      allow read, write: if false;
+    }
+    // progressRecords/{uid}_{questionId}: record-progress
+    // idempotency markers. Server-only.
+    match /progressRecords/{docId} {
+      allow read, write: if false;
+    }
     // notifications/{id}: in-app notification + email/push outbox
     // (Layer 20). Server-only; clients read/mark-read their own via
     // GET/POST /api/v1/users/notifications. Preferences live on

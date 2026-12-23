@@ -7,47 +7,98 @@ from a request body, query string, or path supplied by the client.
 
 (The legacy SQLAlchemy/JWT layer that used to sit beside this was
 deleted in P1; Firebase ID tokens are the only auth.)
+
+Runtime fix (F-9): failed authentication is throttled per IP
+(app/core/ip_throttle.py). Only failures count -- a valid token is
+never throttled, even from an IP over the failure budget -- and a
+replayed known-bad token is rejected before verification.
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 from firebase_admin import auth as firebase_auth
 
-_UNAUTHORIZED = HTTPException(
-    status_code=401,
-    detail="Invalid or expired authentication token.",
-    headers={"WWW-Authenticate": "Bearer"},
+from app.core.ip_throttle import (
+    client_ip,
+    record_auth_failure,
+    replay_throttled,
 )
 
 
+def _unauthorized() -> HTTPException:
+    return HTTPException(
+        status_code=401,
+        detail="Invalid or expired authentication token.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def _throttled(retry_after: int) -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail=(
+            "Too many failed authentication attempts. "
+            "Please wait a bit and try again."
+        ),
+        headers={
+            "WWW-Authenticate": "Bearer",
+            "Retry-After": str(max(1, retry_after)),
+        },
+    )
+
+
 def get_current_user(
+    request: Request,
     authorization: Optional[str] = Header(default=None),
 ) -> dict:
     """Verify the Bearer Firebase ID token and return its decoded claims.
 
     Missing, malformed, invalid, or expired tokens all produce the same
     generic 401; internal verification details are never sent to clients.
+    Repeated failures from one IP produce 429 (see ip_throttle).
     """
-    if not authorization:
-        raise _UNAUTHORIZED
-    scheme, _, token = authorization.partition(" ")
-    token = token.strip()
-    if (
-        scheme.lower() != "bearer"
-        or not token
-        or " " in token
-        or len(token) > 8192  # Firebase ID tokens are ~1 KB
-    ):
-        raise _UNAUTHORIZED
+    ip = client_ip(request)
+    token = ""
+    if authorization:
+        scheme, _, raw_token = authorization.partition(" ")
+        token = raw_token.strip()
+        if (
+            scheme.lower() != "bearer"
+            or not token
+            or " " in token
+            or len(token) > 8192  # Firebase ID tokens are ~1 KB
+        ):
+            token = ""
+            retry_after = record_auth_failure(ip, "")
+            if retry_after:
+                raise _throttled(retry_after)
+            raise _unauthorized()
+    if not token:
+        retry_after = record_auth_failure(ip, "")
+        if retry_after:
+            raise _throttled(retry_after)
+        raise _unauthorized()
+    # Known-bad token replayed: reject without burning a verification.
+    retry_after = replay_throttled(token)
+    if retry_after:
+        # Still counts against the IP failure budget.
+        record_auth_failure(ip, token)
+        raise _throttled(retry_after)
     try:
         decoded = firebase_auth.verify_id_token(token)
     except Exception:
-        raise _UNAUTHORIZED from None
+        retry_after = record_auth_failure(ip, token)
+        if retry_after:
+            raise _throttled(retry_after) from None
+        raise _unauthorized() from None
     if not isinstance(decoded, dict) or not decoded.get("uid"):
-        raise _UNAUTHORIZED
+        retry_after = record_auth_failure(ip, token)
+        if retry_after:
+            raise _throttled(retry_after)
+        raise _unauthorized()
     return decoded
 
 

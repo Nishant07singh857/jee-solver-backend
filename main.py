@@ -1,4 +1,3 @@
-import contextvars
 import json
 import logging
 import os
@@ -20,7 +19,13 @@ from app.core.cache import cache_stats
 from app.core.env_validation import validate_environment
 from app.core.error_tracking import init_error_tracking
 from app.core.firebase_init import init_firebase
-from app.core.rate_limit import enforce_read_rate_limit
+from app.core.rate_limit import (
+    begin_charge_tracking,
+    end_charge_tracking,
+    enforce_read_rate_limit,
+    refund_llm_charges,
+)
+from app.core.request_context import request_id_var as _request_id_var
 
 logger = logging.getLogger(__name__)
 
@@ -31,11 +36,6 @@ load_dotenv()
 # a client-visible failure can be traced to server logs via the
 # X-Request-ID response header. Query strings are never logged (they
 # can carry uids); only method + path + status + duration.
-_request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "request_id", default="-"
-)
-
-
 class _RequestIdFilter(logging.Filter):
     def filter(self, record):
         record.request_id = _request_id_var.get()
@@ -77,6 +77,10 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    # Runtime L-1: slash redirects reflected the Host header into an
+    # absolute Location (cache-poisoning/open-redirect surface).
+    # No redirects: a trailing-slash path is a plain 404 envelope.
+    redirect_slashes=False,
 )
 
 from app.api.v1.endpoints import questions, solutions, progress, ml, mentor, examiner, users, rag_features, assessment, notifications
@@ -105,9 +109,43 @@ def get_allowed_origins() -> list:
     return origins
 
 
+class _EnvelopeCORSMiddleware(CORSMiddleware):
+    """CORS with the standard error envelope on preflight rejection.
+
+    Starlette answers a disallowed preflight with plain text
+    ("Disallowed CORS origin"); runtime F-8 wants the same
+    {detail, code, requestId} envelope as every other error.
+    Allowed preflights and actual requests are untouched.
+    """
+
+    def preflight_response(self, *args, **kwargs):
+        response = super().preflight_response(*args, **kwargs)
+        if response.status_code != 400:
+            return response
+        body = json.dumps({
+            "detail": "Disallowed CORS origin",
+            "code": "cors_origin_disallowed",
+            "requestId": _request_id_var.get(),
+        }).encode()
+        headers = [
+            (k, v) for k, v in response.raw_headers
+            if k.lower() not in (b"content-length", b"content-type")
+        ]
+        headers.append((b"content-type", b"application/json"))
+        headers.append((b"content-length", str(len(body)).encode()))
+        from starlette.responses import Response
+
+        return Response(
+            content=body, status_code=400, headers=dict(
+                (k.decode("latin-1"), v.decode("latin-1"))
+                for k, v in headers
+            ),
+        )
+
+
 _allowed_origins = get_allowed_origins()
 app.add_middleware(
-    CORSMiddleware,
+    _EnvelopeCORSMiddleware,
     allow_origins=_allowed_origins,
     # Credentials are only ever sent to the explicit origins above.
     allow_credentials=bool(_allowed_origins),
@@ -183,6 +221,39 @@ def _body_limit(headers: dict) -> int:
     return limit
 
 
+_JSON_MAX_DEPTH = 64
+
+
+def _json_depth_exceeded(body: bytes) -> bool:
+    """True if JSON nesting exceeds the cap (runtime L-10).
+
+    Cheap byte scan that skips string contents/escapes; malformed
+    JSON is left for FastAPI's 422. No legitimate payload here nests
+    anywhere near 64 deep (deepest: answers lists, ~4).
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in body:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:  # backslash
+                escaped = True
+            elif byte == 0x22:  # quote
+                in_string = False
+            continue
+        if byte == 0x22:
+            in_string = True
+        elif byte in (0x7B, 0x5B):  # { [
+            depth += 1
+            if depth > _JSON_MAX_DEPTH:
+                return True
+        elif byte in (0x7D, 0x5D):  # } ]
+            depth = max(0, depth - 1)
+    return False
+
+
 class SecurityMiddleware:
     def __init__(self, app):
         self.app = app
@@ -201,6 +272,9 @@ class SecurityMiddleware:
             else uuid.uuid4().hex
         )
         token = _request_id_var.set(request_id)
+        # F-2: track LLM rate-limit charges made while handling this
+        # request so a 4xx outcome can refund them (see rate_limit).
+        charge_token = begin_charge_tracking()
         started = time.monotonic()
         status_holder = {"status": 0}
 
@@ -223,6 +297,11 @@ class SecurityMiddleware:
                         b"referrer-policy", b"content-security-policy",
                         b"x-request-id",
                         b"strict-transport-security",
+                        # Runtime L-2: no server banner. (uvicorn adds
+                        # its own at the protocol layer; deploy with
+                        # --no-server-header / server_header=False so
+                        # it never reaches the wire -- see DEPLOYMENT.)
+                        b"server",
                     )
                     and (keep_cache_control
                          or k.lower() != b"cache-control")
@@ -262,6 +341,7 @@ class SecurityMiddleware:
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
+                end_charge_tracking(charge_token)
                 _request_id_var.reset(token)
                 return
             if message["type"] != "http.request":
@@ -282,8 +362,29 @@ class SecurityMiddleware:
                 "more_body": False,
             }
 
+        depth_exceeded = (
+            not too_large
+            and "application/json" in headers.get("content-type", "")
+            and _json_depth_exceeded(b"".join(body_chunks))
+        )
         try:
-            if too_large:
+            if depth_exceeded:
+                body = json.dumps({
+                    "detail": "JSON body is nested too deeply.",
+                    "code": "validation_error",
+                    "requestId": request_id,
+                }).encode()
+                await send_with_headers({
+                    "type": "http.response.start",
+                    "status": 400,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                })
+                await send({"type": "http.response.body", "body": body})
+                status_holder["status"] = 400
+            elif too_large:
                 body = json.dumps({
                     "detail": "Request body too large.",
                     "code": "payload_too_large",
@@ -313,6 +414,13 @@ class SecurityMiddleware:
                 status_holder["status"] or "-",
                 latency_ms,
             )
+            # F-2 refund: validation/upload/topic 4xx must not spend
+            # LLM budget. 429 keeps the charge (it IS the limit) and
+            # 5xx keeps it (the model may already have been billed).
+            if 400 <= status_holder["status"] < 500 and \
+                    status_holder["status"] != 429:
+                refund_llm_charges()
+            end_charge_tracking(charge_token)
             _request_id_var.reset(token)
 
 
@@ -392,12 +500,18 @@ async def validation_exception_handler(
     request: Request, exc: RequestValidationError
 ):
     # ``detail`` keeps FastAPI's list-of-errors shape (existing
-    # contract); the envelope fields are added around it. Error
-    # entries carry field locations and messages, never submitted
-    # values beyond what pydantic already includes.
+    # contract); the envelope fields are added around it. Runtime
+    # F-8/L-3: the submitted ``input`` value is stripped -- a
+    # 2001-char doubt used to be echoed back in full (bandwidth/log
+    # noise, and reflected payloads should not round-trip). Field
+    # locations, types and messages remain for the client to act on.
+    errors = [
+        {k: v for k, v in error.items() if k not in ("input", "ctx")}
+        for error in exc.errors()
+    ]
     return JSONResponse(
         status_code=422,
-        content=_error_body(422, jsonable_encoder(exc.errors())),
+        content=_error_body(422, jsonable_encoder(errors)),
     )
 
 
@@ -427,11 +541,11 @@ app.include_router(assessment.router, prefix="/api/v1/users", tags=["Assessment"
 app.include_router(notifications.router, prefix="/api/v1/users", tags=["Notifications"], dependencies=_auth)
 app.include_router(rag_features.router, prefix="/api/v1/rag", tags=["RAG Features"], dependencies=_auth)
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def root():
     return {"message": "Welcome to the JEE Solver API. The Question Bank is ready!"}
 
-@app.get("/api/v1/health")
+@app.api_route("/api/v1/health", methods=["GET", "HEAD"])
 def health_check():
     # Liveness only: koi external call nahi, LB health check yahin.
     return {"status": "ok", "message": "API is running"}
@@ -466,7 +580,7 @@ def metrics(current_user: dict = Depends(enforce_read_rate_limit)):
     return {"status": "ok", "metrics": snapshot}
 
 
-@app.get("/api/v1/ready")
+@app.api_route("/api/v1/ready", methods=["GET", "HEAD"])
 def readiness_check():
     """Readiness probe (P3 final integration).
 

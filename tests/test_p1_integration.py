@@ -22,10 +22,19 @@ USER2 = auth_header(USER2_TOKEN)
 
 def test_store_purchase_charges_server_price_not_client_price(client, db):
     db.store["users"]["user1"]["jeeCoins"] = 600
+    # Tampered client price is rejected outright (extra=forbid,
+    # runtime F-4); nothing is charged.
     resp = client.post(
         "/api/v1/users/store/purchase",
-        # Tampered client price must be ignored: avatar_ninja costs 500.
         json={"item_id": "avatar_ninja", "price": 1, "cost": 1},
+        headers=USER1,
+    )
+    assert resp.status_code == 422, resp.text
+    assert db.store["users"]["user1"]["jeeCoins"] == 600
+    # Clean purchase charges the server price: avatar_ninja is 500.
+    resp = client.post(
+        "/api/v1/users/store/purchase",
+        json={"item_id": "avatar_ninja"},
         headers=USER1,
     )
     assert resp.status_code == 200, resp.text
