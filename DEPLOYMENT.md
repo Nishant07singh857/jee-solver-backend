@@ -96,7 +96,25 @@ or uvicorn worker:
 
 Either run the Docker image (`Dockerfile`; all config is runtime
 env, `$PORT` is honoured, it runs non-root and health-checks
-`/api/v1/health`) or `uvicorn main:app` on your platform.
+`/api/v1/health`) or `uvicorn main:app` on your platform. If you
+run uvicorn yourself, add `--no-server-header` (the Dockerfile
+already does) so no `server: uvicorn` banner is sent.
+
+Firestore deploy steps that only the owner can do: deploy
+`firestore.rules` and `firestore.indexes.json`
+(`firebase deploy --only firestore:rules,firestore:indexes`) --
+the indexes file includes `quizResults (userId, completedAt)`,
+which dashboard/progress/results/revision queries require.
+Optionally add a Firestore TTL policy on `quizSessions.expiresAt`
+so expired quiz sessions delete themselves (expiry is enforced on
+submit either way).
+
+Behind a proxy that sets/strips `X-Forwarded-For` itself, set
+`TRUST_PROXY_HEADERS=true` so the per-IP failed-auth throttle
+(`UNAUTH_RATE_LIMIT_*`) keys on the real client IP; never set it
+when clients can reach the app directly (the header is spoofable).
+A proxy/CDN IP rate limit remains the outer layer for
+unauthenticated floods.
 
 Health contract: `GET /api/v1/health` is public (no auth) and
 returns `200 {"status": "ok", "message": "API is running"}` when

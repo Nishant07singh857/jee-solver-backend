@@ -1,17 +1,21 @@
-import os, json, requests, logging
+import os, json, requests, logging, time, uuid
+from datetime import datetime, timezone
 from typing import Annotated, List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
 from fastapi.responses import JSONResponse
 
 from app.core.rate_limit import (
     enforce_heavy_llm_rate_limit,
+    enforce_light_llm_rate_limit,
     enforce_llm_rate_limit,
     enforce_read_rate_limit,
     enforce_write_rate_limit,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+from app.services import mock_bank
 
 # Optional: load .env
 try:
@@ -70,18 +74,31 @@ NTA_SYLLABUS: Dict[str, List[str]] = {
 # ---------- Models ----------
 # Input length caps: every client-supplied string is bounded so a single
 # request cannot push an unbounded prompt (cost/DoS) at the LLM.
-class GenerateRequest(BaseModel):
+# Strict types + extra="forbid" (runtime F-4): "yes" is not a bool,
+# "1" is not an int, and unknown fields (e.g. admin:true) are a 422
+# instead of being silently ignored.
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class GenerateRequest(_StrictModel):
     subject: str = Field(..., pattern=r"^(Physics|Chemistry|Maths)$")
     # Allowlist: an arbitrary mode string used to be reflected into
     # the quiz title and silently treated as a 10-question quiz.
     mode: str = Field(..., pattern=r"^(quick|topic|full)$")
     topic: Optional[str] = Field(default=None, max_length=200)
 
-class ProgressRequest(BaseModel):
+class ProgressRequest(_StrictModel):
     # No '/' — questionId is used as a Firestore map key / doc-id part.
     questionId: str = Field(..., min_length=1, max_length=200, pattern=r"^[^/]+$")
-    isCorrect: bool
-    isBookmarked: bool = False
+    # Runtime F-1: the client's isCorrect claim is NEVER trusted for
+    # progress. It is accepted (strictly typed) only so old clients
+    # do not 422; scoring requires selectedIndex, verified against
+    # the server question bank. Without selectedIndex this endpoint
+    # is bookmark-only and records no attempt.
+    isCorrect: Optional[StrictBool] = None
+    selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
+    isBookmarked: StrictBool = False
     # Optional: the current frontend does not send these yet; defaults
     # match the frontend's own fallbacks in quiz.js ('General'/'Unknown').
     subject: str = Field(
@@ -92,17 +109,47 @@ class ProgressRequest(BaseModel):
         default="Unknown", min_length=1, max_length=100, pattern=r"^[^/]+$"
     )
 
-class ExplanationRequest(BaseModel):
+class ExplanationRequest(_StrictModel):
     question: str = Field(..., min_length=1, max_length=5000)
     options: List[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=10)
     correctAnswer: Optional[str] = Field(default=None, max_length=2000)
     userAnswer: Optional[str] = Field(default="", max_length=2000)
 
-class ChatRequest(BaseModel):
+class ChatRequest(_StrictModel):
     doubt: str = Field(default="", max_length=2000)
     question: str = Field(default="", max_length=5000)
     correctAnswer: str = Field(default="", max_length=2000)
     options: List[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=10)
+
+class QuizAnswer(_StrictModel):
+    questionId: str = Field(
+        ..., min_length=1, max_length=200, pattern=r"^[^/]+$"
+    )
+    # Index into options exactly as generate-quiz returned them;
+    # null (or omitting the question) means unattempted.
+    selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
+
+
+class BankQuizRequest(_StrictModel):
+    """Built-in PYQ bank quiz (practice 'json' mode), server session.
+
+    The bank itself lives server-side (``app/data/mock_question_bank
+    .json``, the same 29 reviewed questions the frontend bundles for
+    offline practice). The client only names subject+year; it cannot
+    supply questions or answers, so scoring/progress stay server-side
+    exactly like generate-quiz.
+    """
+
+    subject: str = Field(..., pattern=r"^(Physics|Chemistry|Maths)$")
+    year: StrictInt = Field(..., ge=1900, le=2100)
+
+
+class QuizSubmitRequest(_StrictModel):
+    sessionId: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    answers: List[QuizAnswer] = Field(default_factory=list, max_length=100)
+
 
 # ---------- Helpers ----------
 def _get_key() -> str:
@@ -322,9 +369,11 @@ def _normalize(items: List[Dict[str, Any]], subject: str, fallback_topic: Option
             if question is None:
                 continue
             topic = _clean_text(q.get("topic"), 100) or fallback_topic or "Mixed"
+            difficulty = _clean_text(q.get("difficulty"), 50) or "Medium"
             cleaned.append({
                 "id": None,
                 "subject": subject,
+                "difficulty": difficulty,
                 "topic": topic,
                 "question": question,
                 "options": [o.strip()[:1000] for o in opts],
@@ -336,6 +385,193 @@ def _normalize(items: List[Dict[str, Any]], subject: str, fallback_topic: Option
         except Exception as e:
             logger.warning("Skipping malformed item: %s", type(e).__name__)
     return cleaned
+
+# ---------- Quiz sessions (runtime F-1: no answer key to client) ----------
+# generate-quiz used to return answer_index/correctAnswer/explanation
+# with every question, and record-progress trusted the client's
+# isCorrect -- quiz integrity and progress analytics were
+# client-asserted. Now the answer key lives only in a server-side
+# session doc (quizSessions/{sessionId}, server-only collection):
+#
+#   POST /questions/generate-quiz
+#     -> {sessionId, quizTitle, message, subject, mode, total,
+#         expiresAtEpoch,
+#         questions: [{id, question, options, subject, topic,
+#                      difficulty}]}        // NO answer fields, id
+#                                            // never null
+#   POST /questions/quiz-submit {sessionId,
+#         answers: [{questionId, selectedIndex|null}]}
+#     -> {sessionId, alreadySubmitted, total, correct, incorrect,
+#         unattempted, score, maxScore, accuracy,
+#         results: [{questionId, subject, topic, selectedIndex,
+#                    correctIndex, correctAnswer, isCorrect, hint,
+#                    explanation}]}
+#     Server scores, reveals the key only now, and updates
+#     userProgress exactly once (repeat submit returns the stored
+#     result with alreadySubmitted=true and writes nothing).
+#     Someone else's / unknown session -> 404 (identical).
+#     Expired session -> 410.
+#
+#   POST /questions/bank-quiz {subject, year}
+#     -> same response shape as generate-quiz (mode "json"), served
+#        from the server-side built-in PYQ bank
+#        (app/data/mock_question_bank.json). This closes the local-
+#        bank progress gap (QA 2026-12-23): the frontend's JSON mode
+#        used to score on the client and record-progress could not
+#        verify its ids, so userProgress never moved. Online, the
+#        frontend now starts this session and quiz-submit scores it
+#        against the server's own answer key; offline it stays
+#        client-scored practice and claims no progress.
+#
+# Session answers are stored as a list (not a map) so question ids
+# need no escaping. Expiry is enforced on submit; expired docs are
+# left for a Firestore TTL policy on expiresAt (owner deploy step).
+
+QUIZ_SESSION_TTL_SECONDS = 2 * 60 * 60  # 30-min quiz + generous slack
+
+
+def _valid_bank_question(q_data: Any) -> Optional[Dict[str, Any]]:
+    """Validate a stored DB question before serving it (runtime #9).
+
+    Legacy/malformed rows (empty options, answer index out of range,
+    blank question) used to be served verbatim and stranded the
+    student on an unanswerable question. Returns a normalised
+    internal dict (answer key included -- server-side only) or None.
+    """
+    if not isinstance(q_data, dict):
+        return None
+    question = _clean_text(q_data.get("question"), 5000)
+    opts = q_data.get("options")
+    if question is None or not isinstance(opts, list) or len(opts) != 4:
+        return None
+    if any(_clean_text(o, 1000) is None for o in opts):
+        return None
+    options = [o.strip()[:1000] for o in opts]
+    ai = q_data.get("answer_index")
+    if isinstance(ai, bool) or not isinstance(ai, int) or not (0 <= ai < 4):
+        # Fall back to matching correctAnswer text (legacy rows).
+        correct = _clean_text(q_data.get("correctAnswer"), 1000)
+        if correct is None or correct not in options:
+            return None
+        ai = options.index(correct)
+    subject = _clean_text(q_data.get("subject"), 50) or "General"
+    if subject not in ("Physics", "Chemistry", "Maths", "General"):
+        subject = "General"
+    topic = _clean_text(q_data.get("topic"), 100) or "Mixed"
+    if "/" in topic:
+        topic = topic.replace("/", "-")
+    return {
+        "subject": subject,
+        "topic": topic,
+        "difficulty": _clean_text(q_data.get("difficulty"), 50) or "Medium",
+        "question": question,
+        "options": options,
+        "answer_index": ai,
+        "correctAnswer": options[ai],
+        "hint": _clean_text(q_data.get("hint"), 2000),
+        "explanation": _clean_text(q_data.get("explanation"), 10000),
+    }
+
+
+def _public_question(q: Dict[str, Any]) -> Dict[str, Any]:
+    """Client-safe projection: id/question/options/meta, never the key."""
+    return {
+        "id": q["id"],
+        "question": q["question"],
+        "options": q["options"],
+        "subject": q["subject"],
+        "topic": q["topic"],
+        "difficulty": q.get("difficulty") or "Medium",
+    }
+
+
+def _progress_doc_id(uid: str, subject: str, topic: str) -> str:
+    return f"{uid}_{subject}_{topic}"
+
+
+def _apply_progress(transaction, client, uid: str,
+                    per_topic: Dict[tuple, list]) -> None:
+    """Increment userProgress per (subject, topic): [attempts, correct].
+
+    Same doc shape the frontend maintains; Increment sentinels keep
+    concurrent updates atomic. Caller runs this inside the same
+    transaction that flips the session to submitted, so progress is
+    applied exactly once per session.
+    """
+    for (subject, topic), (attempts, correct) in per_topic.items():
+        ref = client.collection("userProgress").document(
+            _progress_doc_id(uid, subject, topic)
+        )
+        transaction.set(
+            ref,
+            {
+                "userId": uid,
+                "subject": subject,
+                "topic": topic,
+                "totalAttempts": firestore.Increment(attempts),
+                "correctAttempts": firestore.Increment(correct),
+                "lastUpdated": firestore.SERVER_TIMESTAMP,
+            },
+            merge=True,
+        )
+
+
+def _run_quiz_transaction(client, work):
+    @firestore.transactional
+    def _wrapped(transaction):
+        return work(transaction)
+
+    return _wrapped(client.transaction())
+
+
+def _create_quiz_session(client, uid: str, subject: str, mode: str,
+                         questions: List[Dict[str, Any]]):
+    """Persist a quiz session (answer key server-only); return
+    (session_id, expires_at_epoch). Raises HTTPException(503) if the
+    session cannot be stored -- without storage there is no safe way
+    to serve a quiz, so callers must not fall back to leaking the key.
+    """
+    session_id = uuid.uuid4().hex
+    now = int(time.time())
+    expires_at = now + QUIZ_SESSION_TTL_SECONDS
+    try:
+        client.collection("quizSessions").document(session_id).set({
+            "uid": uid,
+            "subject": subject,
+            "mode": mode,
+            "status": "in_progress",
+            "createdAtEpoch": now,
+            "expiresAtEpoch": expires_at,
+            # Timestamp twin for an optional Firestore TTL policy on
+            # quizSessions.expiresAt (owner deploy step; expiry is
+            # enforced on submit either way).
+            "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc),
+            # Full questions incl. key -- server-only collection
+            # (firestore.rules default-denies quizSessions).
+            "questions": [
+                {
+                    "id": q["id"],
+                    "subject": q["subject"],
+                    "topic": q["topic"],
+                    "difficulty": q.get("difficulty") or "Medium",
+                    "question": q["question"],
+                    "options": q["options"],
+                    "answer_index": q["answer_index"],
+                    "correctAnswer": q["correctAnswer"],
+                    "hint": q.get("hint"),
+                    "explanation": q.get("explanation"),
+                }
+                for q in questions
+            ],
+        })
+    except Exception:
+        logger.exception("Failed to store quiz session")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not start the quiz right now. Please try again.",
+        ) from None
+    return session_id, expires_at
+
 
 # ---------- Background Task ----------
 def enrich_and_save_questions(questions: List[Dict[str, Any]]):
@@ -355,7 +591,9 @@ def enrich_and_save_questions(questions: List[Dict[str, Any]]):
     
     for q in questions:
         try:
-            doc_ref = col.document()
+            # Keep the id the session already references (assigned at
+            # generation); only mint one for legacy callers.
+            doc_ref = col.document(q.get("id") or None)
             q["id"] = doc_ref.id
             q["source"] = "ai_generated"
             q["createdAt"] = firestore.SERVER_TIMESTAMP
@@ -392,8 +630,18 @@ def list_topics(
 
 @router.post("/generate-quiz")
 def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, current_user: dict = Depends(enforce_heavy_llm_rate_limit)):
+    """Generate a quiz as a server-side session (no answer key sent).
+
+    Response contract (frontend builds on exactly this):
+    {sessionId, quizTitle, message, subject, mode, total,
+     expiresAtEpoch, questions: [{id, question, options, subject,
+     topic, difficulty}]} -- id is never null and no answer_index /
+    correctAnswer / explanation / hint field is present. Score via
+    POST /questions/quiz-submit with the sessionId.
+    """
     subject = req.subject
     mode = req.mode
+    uid = current_user["uid"]
 
     # Free-form topics are a feature (AIQuestionGenerator), but a raw
     # topic interpolated into the LLM prompt is a prompt-injection
@@ -410,40 +658,48 @@ def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, curre
     batch = 10
     out: List[Dict[str, Any]] = []
 
-    # 1. Try to fetch from Firestore first (Lightning Fast)
     client = _get_db()
-    if client:
-        try:
-            col = client.collection("questions")
-            query_ref = col.where("subject", "==", subject)
-            if req.topic and req.topic != "random":
-                query_ref = query_ref.where("topic", "==", req.topic)
-            
-            # Use limit to avoid massive reads, pull a bit extra to sample
-            docs = query_ref.limit(target * 3).stream()
-            db_questions = []
-            for doc in docs:
-                q_data = doc.to_dict() or {}
-                # Whitelist: never echo arbitrary stored fields back.
-                db_questions.append({
-                    "id": doc.id,
-                    "subject": q_data.get("subject", subject),
-                    "topic": q_data.get("topic", "Mixed"),
-                    "question": q_data.get("question", ""),
-                    "options": q_data.get("options", []),
-                    "answer_index": q_data.get("answer_index"),
-                    "correctAnswer": q_data.get("correctAnswer", ""),
-                    "hint": q_data.get("hint"),
-                    "explanation": q_data.get("explanation"),
-                })
-            
-            if len(db_questions) >= target:
-                import random
-                out = random.sample(db_questions, target)
-            elif len(db_questions) > 0:
-                out = db_questions # Take whatever we have
-        except Exception as e:
-            logger.error("Error fetching questions from DB: %s", type(e).__name__)
+    if client is None:
+        # Sessions are server-side; without storage there is no safe
+        # way to serve a quiz (the old fallback leaked the key).
+        raise HTTPException(
+            status_code=503,
+            detail="Quiz storage is temporarily unavailable. "
+                   "Please try again later.",
+        )
+
+    # 1. Try to fetch from Firestore first (Lightning Fast).
+    # Malformed legacy rows are filtered, never served (runtime #9).
+    try:
+        col = client.collection("questions")
+        query_ref = col.where("subject", "==", subject)
+        if req.topic and req.topic != "random":
+            query_ref = query_ref.where("topic", "==", req.topic)
+
+        # Use limit to avoid massive reads, pull a bit extra to sample
+        docs = query_ref.limit(target * 3).stream()
+        db_questions = []
+        for doc in docs:
+            valid = _valid_bank_question(doc.to_dict() or {})
+            if valid is None:
+                logger.warning(
+                    "Skipping malformed bank question %s", doc.id
+                )
+                continue
+            valid["id"] = doc.id
+            # Subject is the queried one even if the row is sloppy.
+            valid["subject"] = subject
+            db_questions.append(valid)
+
+        if len(db_questions) >= target:
+            import random
+            out = random.sample(db_questions, target)
+        elif len(db_questions) > 0:
+            out = db_questions  # Take whatever we have
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Error fetching questions from DB: %s", type(e).__name__)
 
     # 2. Fallback to Gemini if not enough questions in DB (SLOW)
     # Hard cap on LLM attempts: if the model keeps returning unparseable
@@ -468,10 +724,16 @@ def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, curre
                         "questions", attempts, MAX_GENERATION_ATTEMPTS,
                     )
                     continue
+                # Fresh questions get a real id immediately (runtime
+                # F-5: id was null until the background save landed).
+                # The same id is used when the background task saves
+                # them into the shared pool.
+                for item in normalized_items:
+                    item["id"] = uuid.uuid4().hex
                 generated.extend(normalized_items)
                 out.extend(normalized_items)
             except HTTPException:
-                if len(out) > 0: break # Return whatever we have if error occurs
+                if len(out) > 0: break  # Return whatever we have if error occurs
                 raise
             except Exception:
                 logger.exception("Quiz generation attempt %s failed", attempts)
@@ -492,16 +754,104 @@ def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, curre
         if generated:
             background_tasks.add_task(enrich_and_save_questions, generated)
 
-    # 2. Trigger Background Task (SLOW but Invisible to User)
-    # 3. Return Fast Response to User
+    # 3. Persist the answer key server-side, return only public fields.
+    session_id, expires_at = _create_quiz_session(
+        client, uid, subject, mode, out
+    )
+
     return {
-        "questions": out, 
+        "sessionId": session_id,
+        "subject": subject,
+        "mode": mode,
+        "total": len(out),
+        "expiresAtEpoch": expires_at,
+        "questions": [_public_question(q) for q in out],
         "quizTitle": f"{subject} - {mode.title()} Practice",
-        "message": "Quiz generated instantly from the bank!" if len(out) == target else "Quiz generated!"
+        "message": "Quiz generated instantly from the bank!" if len(out) == target else "Quiz generated!",
     }
 
+
+@router.post("/bank-quiz")
+def bank_quiz(req: BankQuizRequest, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Start a built-in PYQ bank quiz as a server-side session.
+
+    Body: {subject, year}. Response is the generate-quiz contract
+    ({sessionId, subject, mode:"json", total, expiresAtEpoch,
+    questions:[{id, question, options, subject, topic, difficulty}],
+    quizTitle, message}) -- no answer key, ids are the bank's own.
+    Score via POST /questions/quiz-submit, which updates
+    userProgress exactly once from the server's answer key; the
+    client never supplies questions, answers or correctness, so
+    progress cannot be farmed by asserting isCorrect.
+
+    No bank questions for that subject+year -> 404 (nothing served,
+    no session created). Storage/bank unavailable -> 503.
+    """
+    uid = current_user["uid"]
+    client = _get_db()
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Quiz storage is temporarily unavailable. "
+                   "Please try again later.",
+        )
+    try:
+        bank = mock_bank.load_bank()
+    except Exception:
+        logger.exception("Built-in question bank unavailable")
+        raise HTTPException(
+            status_code=503,
+            detail="The built-in question bank is temporarily "
+                   "unavailable. Please try again later.",
+        ) from None
+
+    out: List[Dict[str, Any]] = []
+    for entry in bank:
+        if entry.get("subject") != req.subject:
+            continue
+        if entry.get("year") != req.year:
+            continue
+        valid = _valid_bank_question(entry)
+        if valid is None:
+            # load_bank() already validates; this is belt-and-braces
+            # so a malformed row can never be served or scored.
+            logger.warning(
+                "Skipping malformed built-in bank question %s",
+                entry.get("id"),
+            )
+            continue
+        valid["id"] = entry["id"]
+        valid["subject"] = req.subject
+        out.append(valid)
+
+    if not out:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No built-in bank questions for {req.subject} "
+                f"{req.year} yet. Try another year."
+            ),
+        )
+
+    session_id, expires_at = _create_quiz_session(
+        client, uid, req.subject, "json", out
+    )
+    return {
+        "sessionId": session_id,
+        "subject": req.subject,
+        "mode": "json",
+        "total": len(out),
+        "expiresAtEpoch": expires_at,
+        "questions": [_public_question(q) for q in out],
+        "quizTitle": (
+            f"{req.subject} — IIT JEE {req.year} (Built-in Bank)"
+        ),
+        "message": "Quiz started from the built-in bank!",
+    }
+
+
 @router.post("/generate-explanation")
-def generate_explanation(payload: ExplanationRequest, current_user: dict = Depends(enforce_llm_rate_limit)):
+def generate_explanation(payload: ExplanationRequest, current_user: dict = Depends(enforce_light_llm_rate_limit)):
     # Typed payload: wrong types / oversized input are a clean 422 from
     # FastAPI instead of a 500 or an unbounded prompt. Options may be
     # empty for chat-based calls — only the question is required.
@@ -536,17 +886,170 @@ Format the text beautifully with clear paragraph breaks. Use standard unicode fo
     except HTTPException:
         return {"explanation": "Explanation temporarily unavailable. Please try again."}
 
+@router.post("/quiz-submit")
+def quiz_submit(req: QuizSubmitRequest, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Score a quiz session server-side; reveal the key only now.
+
+    Body: {sessionId, answers: [{questionId, selectedIndex|null}]}.
+    Unattempted = null or omitted. Response: {sessionId,
+    alreadySubmitted, total, correct, incorrect, unattempted, score
+    (= correct count), maxScore, accuracy, results: [{questionId,
+    subject, topic, selectedIndex, correctIndex, correctAnswer,
+    isCorrect, hint, explanation}]}.
+
+    userProgress is updated in the same transaction that marks the
+    session submitted -- exactly once. A repeat submit returns the
+    stored result (alreadySubmitted=true) and changes nothing, so
+    refresh/double-tap cannot double-count progress (runtime flow 3).
+    Unknown or someone else's session -> 404 (identical, no probing);
+    expired -> 410; unknown/duplicate question or bad index -> 400.
+    """
+    uid = current_user["uid"]
+    answers: Dict[str, Optional[int]] = {}
+    for answer in req.answers:
+        if answer.questionId in answers:
+            raise HTTPException(
+                status_code=400,
+                detail="Duplicate answer for the same question.",
+            )
+        answers[answer.questionId] = answer.selectedIndex
+
+    client = _get_db()
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Quiz storage is temporarily unavailable. "
+                   "Please try again later.",
+        )
+    session_ref = client.collection("quizSessions").document(req.sessionId)
+
+    def work(transaction):
+        doc = transaction.get(session_ref)
+        session = (doc.to_dict() or {}) if doc.exists else {}
+        if not doc.exists or session.get("uid") != uid:
+            raise HTTPException(
+                status_code=404, detail="Quiz session not found."
+            )
+        if session.get("status") == "submitted":
+            stored = dict(session.get("result") or {})
+            stored["alreadySubmitted"] = True
+            return stored
+        if int(time.time()) > int(session.get("expiresAtEpoch", 0)):
+            raise HTTPException(
+                status_code=410,
+                detail="This quiz session has expired. Start a new quiz.",
+            )
+
+        questions = session.get("questions") or []
+        known_ids = {q.get("id") for q in questions}
+        if set(answers) - known_ids:
+            raise HTTPException(
+                status_code=400,
+                detail="Answers contain questions that are not in this quiz.",
+            )
+
+        correct = incorrect = unattempted = 0
+        results = []
+        per_topic: Dict[tuple, list] = {}
+        for q in questions:
+            selected = answers.get(q["id"])
+            options = q.get("options") or []
+            if selected is not None and not (0 <= selected < len(options)):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Selected option index is out of range.",
+                )
+            correct_index = q.get("answer_index")
+            if selected is None:
+                unattempted += 1
+                is_correct = False
+            elif selected == correct_index:
+                correct += 1
+                is_correct = True
+            else:
+                incorrect += 1
+                is_correct = False
+            # Unattempted questions do not count as attempts in
+            # userProgress (accuracy would be punished for skipping,
+            # and the old client path only recorded answered ones).
+            if selected is not None:
+                key = (q.get("subject") or "General",
+                       q.get("topic") or "Mixed")
+                bucket = per_topic.setdefault(key, [0, 0])
+                bucket[0] += 1
+                bucket[1] += 1 if is_correct else 0
+            results.append({
+                "questionId": q["id"],
+                "subject": q.get("subject"),
+                "topic": q.get("topic"),
+                "selectedIndex": selected,
+                "correctIndex": correct_index,
+                "correctAnswer": q.get("correctAnswer"),
+                "isCorrect": is_correct,
+                "hint": q.get("hint"),
+                "explanation": q.get("explanation"),
+            })
+
+        total = len(results)
+        result = {
+            "sessionId": req.sessionId,
+            "alreadySubmitted": False,
+            "total": total,
+            "correct": correct,
+            "incorrect": incorrect,
+            "unattempted": unattempted,
+            "score": correct,
+            "maxScore": total,
+            "accuracy": (
+                round(correct / total * 100, 1) if total else None
+            ),
+            "results": results,
+        }
+        _apply_progress(transaction, client, uid, per_topic)
+        transaction.set(
+            session_ref,
+            {
+                "status": "submitted",
+                "submittedAtEpoch": int(time.time()),
+                "result": result,
+            },
+            merge=True,
+        )
+        return result
+
+    try:
+        return _run_quiz_transaction(client, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("quiz submit failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not submit the quiz. Please try again later.",
+        ) from None
+
+
 @router.post("/record-progress")
 def record_progress(req: ProgressRequest, current_user: dict = Depends(enforce_write_rate_limit)):
-    """Record one answered question in Firestore.
+    """Bookmark a question, or record one server-verified attempt.
 
-    Writes the same ``userProgress`` document the frontend maintains
-    (``quiz.js``): doc id ``{uid}_{subject}_{topic}`` with ``userId``,
-    ``subject``, ``topic``, ``totalAttempts``, ``correctAttempts`` and
-    ``lastUpdated``. The uid always comes from the verified token.
-    Bookmarks go to ``userBookmarks/{uid}`` as ``{questionId: true}``,
-    matching the frontend's bookmark map. Counters use Firestore
-    Increment so concurrent answers cannot lose updates.
+    Runtime F-1 hardening -- the old endpoint incremented
+    userProgress from the client's isCorrect claim, so progress was
+    farmable and double-counted with the client-side save:
+
+    - No ``selectedIndex``: bookmark-only. Updates
+      ``userBookmarks/{uid}`` and records NO attempt (bookmark
+      toggles used to add a phantom attempt each time).
+    - With ``selectedIndex``: the question is loaded from the
+      server bank (``questions/{questionId}``), validated, and
+      correctness is derived server-side; client isCorrect/subject/
+      topic are ignored. Unknown/malformed question -> 400, nothing
+      recorded. One attempt per (user, question) ever via a
+      progressRecords marker in the same transaction -- repeats
+      return alreadyRecorded=true and do not inflate counters.
+      (Quiz attempts count through quiz-submit, once per session.)
+
+    The uid always comes from the verified token.
     """
     uid = current_user["uid"]
     client = _get_db()
@@ -556,32 +1059,100 @@ def record_progress(req: ProgressRequest, current_user: dict = Depends(enforce_w
             detail="Progress storage is temporarily unavailable. "
                    "Please try again later.",
         )
-    subject = req.subject
     topic = req.topic.strip() or "Unknown"
     if topic in (".", "..") or (
         topic.startswith("__") and topic.endswith("__")
     ):
         # Reserved/invalid Firestore document-id shapes.
         raise HTTPException(status_code=400, detail="Invalid topic.")
-    try:
-        progress_ref = client.collection("userProgress").document(
-            f"{uid}_{subject}_{topic}"
-        )
-        progress_ref.set(
-            {
-                "userId": uid,
-                "subject": subject,
-                "topic": topic,
-                "totalAttempts": firestore.Increment(1),
-                "correctAttempts": firestore.Increment(1 if req.isCorrect else 0),
-                "lastUpdated": firestore.SERVER_TIMESTAMP,
-            },
-            merge=True,
-        )
-        if req.isBookmarked:
+
+    if req.selectedIndex is None:
+        # Bookmark-only path: no progress counters move.
+        try:
             client.collection("userBookmarks").document(uid).set(
-                {req.questionId: True}, merge=True
+                {
+                    req.questionId: (
+                        True if req.isBookmarked
+                        else firestore.DELETE_FIELD
+                    )
+                },
+                merge=True,
             )
+        except Exception:
+            logger.exception("Failed to update bookmark for user %s", uid)
+            raise HTTPException(
+                status_code=503,
+                detail="Could not update bookmark. Please try again later.",
+            ) from None
+        return {
+            "status": "success",
+            "message": "Bookmark updated",
+            "data": {
+                "questionId": req.questionId,
+                "isBookmarked": req.isBookmarked,
+                "progressRecorded": False,
+                "alreadyRecorded": False,
+            },
+        }
+
+    # Verified-attempt path.
+    try:
+        q_doc = client.collection("questions").document(req.questionId).get()
+    except Exception:
+        logger.exception("Failed to load question for record-progress")
+        raise HTTPException(
+            status_code=503,
+            detail="Progress storage is temporarily unavailable. "
+                   "Please try again later.",
+        ) from None
+    question = (
+        _valid_bank_question(q_doc.to_dict() or {}) if q_doc.exists else None
+    )
+    if question is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This question cannot be verified server-side, so no "
+                "progress was recorded. Submit the quiz to record "
+                "progress."
+            ),
+        )
+    if not (0 <= req.selectedIndex < len(question["options"])):
+        raise HTTPException(
+            status_code=400,
+            detail="Selected option index is out of range.",
+        )
+    is_correct = req.selectedIndex == question["answer_index"]
+    subject = question["subject"]
+    topic = question["topic"]
+    marker_ref = client.collection("progressRecords").document(
+        f"{uid}_{req.questionId}"
+    )
+
+    def work(transaction):
+        marker = transaction.get(marker_ref)
+        if marker.exists:
+            return True  # already recorded; counters untouched
+        _apply_progress(
+            transaction, client, uid,
+            {(subject, topic): [1, 1 if is_correct else 0]},
+        )
+        transaction.set(marker_ref, {
+            "uid": uid,
+            "questionId": req.questionId,
+            "isCorrect": is_correct,
+            "recordedAtEpoch": int(time.time()),
+        })
+        if req.isBookmarked:
+            transaction.set(
+                client.collection("userBookmarks").document(uid),
+                {req.questionId: True},
+                merge=True,
+            )
+        return False
+
+    try:
+        already = _run_quiz_transaction(client, work)
     except HTTPException:
         raise
     except Exception:
@@ -592,15 +1163,18 @@ def record_progress(req: ProgressRequest, current_user: dict = Depends(enforce_w
         ) from None
     return {
         "status": "success",
-        "message": "Progress recorded",
+        "message": "Progress already recorded" if already else "Progress recorded",
         "data": {
             "questionId": req.questionId,
-            "isCorrect": req.isCorrect,
+            "isCorrect": is_correct,
             "isBookmarked": req.isBookmarked,
             "subject": subject,
             "topic": topic,
+            "progressRecorded": not already,
+            "alreadyRecorded": already,
         },
     }
+
 
 @router.post("/chat")
 def ai_chat(payload: ChatRequest, current_user: dict = Depends(enforce_llm_rate_limit)):

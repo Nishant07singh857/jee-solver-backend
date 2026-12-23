@@ -74,7 +74,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from firebase_admin import firestore
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.core.auth import require_same_uid
 from app.core.rate_limit import enforce_read_rate_limit, enforce_write_rate_limit
@@ -92,18 +92,22 @@ HISTORY_LIMIT = 20
 SUBJECT_ORDER = ("Physics", "Chemistry", "Maths")
 
 
-class AssessmentStart(BaseModel):
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AssessmentStart(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
 
 
-class AssessmentAnswer(BaseModel):
+class AssessmentAnswer(_StrictModel):
     questionId: str = Field(
         ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
     )
     selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
 
 
-class AssessmentSubmit(BaseModel):
+class AssessmentSubmit(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
     attemptId: str = Field(
         ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"

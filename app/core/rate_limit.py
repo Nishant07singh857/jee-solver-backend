@@ -26,6 +26,17 @@ expensive endpoints. Budget: ``LLM_RATE_LIMIT_MAX_REQUESTS`` units
 user. With the defaults a user gets e.g. 20 chat replies, or 5 heavy
 generations, or a mix, per 10 minutes.
 
+Runtime fix (F-2): a charge is refunded when the request ends in a
+4xx (validation/upload/topic errors) -- the dependency runs before
+body validation, so without the refund five bad photo uploads locked
+a student out of every AI feature for the whole window. The refund
+is wired in main.SecurityMiddleware via the per-request charge list
+below; 5xx keeps the charge (the model may already have been billed)
+and 429 obviously keeps it. Explanation calls (one per quiz question,
+prefetched by the client) have their own generous bucket
+(``llm_light``, default 90/600s) so two quizzes in one sitting do
+not exhaust the shared LLM budget.
+
 P3 re-audit: LLM routes were the only limited surface. Non-LLM writes
 (mock/assessment start+submit, store purchase, record-progress,
 streak, session sync) and expensive reads (leaderboard, analytics)
@@ -37,6 +48,7 @@ the write bucket does not block chat, and vice versa.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import threading
@@ -90,15 +102,89 @@ def heavy_weight() -> int:
     )
 
 
-def _rate_limited(retry_after: int) -> HTTPException:
+_BUCKET_MESSAGES = {
+    "llm": "more AI requests",
+    "llm_light": "more AI explanations",
+    "read": "more requests",
+    "write": "more requests",
+}
+
+
+def _rate_limited(retry_after: int, bucket: str = "llm") -> HTTPException:
+    # Message names the bucket that actually filled (runtime L-7:
+    # read/write 429s used to say "more AI requests").
+    what = _BUCKET_MESSAGES.get(bucket, "more requests")
     return HTTPException(
         status_code=429,
-        detail=(
-            "Rate limit exceeded. Please wait a bit before making "
-            "more AI requests."
-        ),
+        detail=f"Rate limit exceeded. Please wait a bit before making {what}.",
         headers={"Retry-After": str(max(1, retry_after))},
     )
+
+
+# ----------------------------------------------------------------------
+# Per-request charge tracking + 4xx refund (F-2)
+# ----------------------------------------------------------------------
+# The rate-limit dependency charges before FastAPI validates the body
+# (and before upload validation inside handlers), so an invalid
+# request used to spend LLM budget. Every successful charge during a
+# request is recorded in this context-local list; the outermost
+# middleware calls refund_llm_charges() when the final status is a
+# 4xx (other than 429), returning the units. Sync handlers run in a
+# threadpool with a copied context, but the list object is shared by
+# reference, so appends there are visible to the middleware.
+_request_charges: contextvars.ContextVar = contextvars.ContextVar(
+    "rate_limit_charges", default=None
+)
+
+# Buckets whose charges are refunded on 4xx. Read/write buckets are
+# anti-spam ceilings: a scripted client probing with invalid writes
+# must still hit them, so only the (paid) LLM budgets refund.
+_REFUNDABLE_BUCKETS = frozenset({"llm", "llm_light"})
+
+
+def begin_charge_tracking() -> contextvars.Token:
+    return _request_charges.set([])
+
+
+def end_charge_tracking(token: contextvars.Token) -> None:
+    _request_charges.reset(token)
+
+
+def _record_charge(bucket: str, uid: str, weight: int,
+                   stamp: float | None, redis_key: str | None) -> None:
+    charges = _request_charges.get()
+    if charges is not None and bucket in _REFUNDABLE_BUCKETS:
+        charges.append({
+            "bucket": bucket, "uid": uid, "weight": weight,
+            "stamp": stamp, "redis_key": redis_key,
+        })
+
+
+def refund_llm_charges() -> int:
+    """Return this request's LLM charges (4xx path). Returns count."""
+    charges = _request_charges.get() or []
+    refunded = 0
+    for charge in charges:
+        try:
+            if charge["redis_key"]:
+                client = _get_redis_client(os.getenv("REDIS_URL", "").strip())
+                client.incrby(charge["redis_key"], -charge["weight"])
+            else:
+                with _lock:
+                    bucket = _hits.get((charge["bucket"], charge["uid"]))
+                    if bucket:
+                        # Remove the exact entry this request added
+                        # (timestamp+weight), not just any unit.
+                        for entry in list(bucket):
+                            if entry == (charge["stamp"], charge["weight"]):
+                                bucket.remove(entry)
+                                break
+            refunded += 1
+        except Exception:
+            logger.warning("Rate-limit refund failed for bucket %s",
+                           charge["bucket"])
+    charges.clear()
+    return refunded
 
 
 # ----------------------------------------------------------------------
@@ -106,7 +192,7 @@ def _rate_limited(retry_after: int) -> HTTPException:
 # ----------------------------------------------------------------------
 
 def _check_memory(bucket_name: str, uid: str, weight: int,
-                  max_requests: int, window_seconds: int) -> None:
+                  max_requests: int, window_seconds: int) -> float:
     now = time.monotonic()
     cutoff = now - window_seconds
     with _lock:
@@ -125,8 +211,9 @@ def _check_memory(bucket_name: str, uid: str, weight: int,
         used = sum(w for _, w in bucket)
         if bucket and used + weight > max_requests:
             retry_after = int(bucket[0][0] + window_seconds - now) + 1
-            raise _rate_limited(retry_after)
+            raise _rate_limited(retry_after, bucket_name)
         bucket.append((now, weight))
+        return now
 
 
 # ----------------------------------------------------------------------
@@ -152,7 +239,7 @@ def _get_redis_client(url: str):
 
 
 def _check_redis(client, bucket_name: str, uid: str, weight: int,
-                 max_requests: int, window_seconds: int) -> None:
+                 max_requests: int, window_seconds: int) -> str:
     """Fixed-window counter: one key per user per window.
 
     INCRBY is atomic across instances. A request that would exceed
@@ -173,7 +260,8 @@ def _check_redis(client, bucket_name: str, uid: str, weight: int,
         except Exception:
             logger.warning("Rate-limit rollback failed for key %s", key)
         retry_after = int(ttl) if ttl and int(ttl) > 0 else window_seconds
-        raise _rate_limited(retry_after)
+        raise _rate_limited(retry_after, bucket_name)
+    return key
 
 
 def check_rate_limit(uid: str, weight: int = 1, bucket: str = "llm",
@@ -199,7 +287,10 @@ def check_rate_limit(uid: str, weight: int = 1, bucket: str = "llm",
     if redis_url:
         try:
             client = _get_redis_client(redis_url)
-            _check_redis(client, bucket, uid, weight, max_requests, window_seconds)
+            key = _check_redis(
+                client, bucket, uid, weight, max_requests, window_seconds
+            )
+            _record_charge(bucket, uid, weight, None, key)
             return
         except HTTPException:
             raise
@@ -212,7 +303,8 @@ def check_rate_limit(uid: str, weight: int = 1, bucket: str = "llm",
                 "per-instance in-memory limiting. Fix REDIS_URL/Redis "
                 "before running multiple instances."
             )
-    _check_memory(bucket, uid, weight, max_requests, window_seconds)
+    stamp = _check_memory(bucket, uid, weight, max_requests, window_seconds)
+    _record_charge(bucket, uid, weight, stamp, None)
 
 
 def enforce_llm_rate_limit(
@@ -220,6 +312,24 @@ def enforce_llm_rate_limit(
 ) -> dict:
     """FastAPI dependency: authenticated user + standard LLM limit."""
     check_rate_limit(current_user["uid"], weight=1)
+    return current_user
+
+
+def enforce_light_llm_rate_limit(
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    """FastAPI dependency for per-question explanation calls.
+
+    Separate, generous budget (default 90 units / 600s, env
+    EXPLANATION_RATE_LIMIT_*): a 30-question quiz prefetches up to 30
+    explanations, so sharing the 20-unit LLM budget locked students
+    out mid-second-quiz (runtime flow 3). Still a hard ceiling
+    against scripted explanation farming, and 4xx-refunded like the
+    main LLM bucket.
+    """
+    max_requests, window = _bucket_limits("EXPLANATION_RATE_LIMIT", 90, 600)
+    check_rate_limit(current_user["uid"], bucket="llm_light",
+                     max_requests=max_requests, window_seconds=window)
     return current_user
 
 
@@ -273,5 +383,8 @@ def reset_rate_limits() -> None:
     global _redis_client, _redis_url_seen
     with _lock:
         _hits.clear()
+    from app.core.ip_throttle import reset_auth_failures
+
+    reset_auth_failures()
     _redis_client = None
     _redis_url_seen = None

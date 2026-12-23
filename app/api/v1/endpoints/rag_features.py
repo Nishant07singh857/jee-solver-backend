@@ -8,9 +8,12 @@ from app.core.rate_limit import (
     enforce_llm_rate_limit,
 )
 from app.core.upload_validation import read_validated_image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 import logging
 import os
+import time
+import uuid
+from datetime import datetime, timezone
 import json
 import re
 
@@ -96,10 +99,14 @@ def _generate(contents) -> str:
 # FEATURE 1: Custom Mock Test Generator (NCERT-based)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-class MockTestRequest(BaseModel):
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class MockTestRequest(_StrictModel):
     subject: str = Field(..., pattern=_SUBJECT)
     chapter: str = Field(..., pattern=_TOPIC)
-    num_questions: int = Field(default=5, ge=1, le=20)  # frontend offers 3/5/8/10
+    num_questions: StrictInt = Field(default=5, ge=1, le=20)  # frontend offers 3/5/8/10
 
 @router.post("/generate-mock-test")
 def generate_mock_test(request: MockTestRequest, current_user: dict = Depends(enforce_heavy_llm_rate_limit)):
@@ -165,12 +172,65 @@ JSON Format (return EXACTLY this structure):
                 status_code=502,
                 detail="AI returned an invalid response. Please try again.",
             )
+        # Runtime F-1: no answer key to the client. The key is stored
+        # in a server-side quiz session (same shape/collection as
+        # questions/generate-quiz) and scoring happens through
+        # POST /api/v1/questions/quiz-submit {sessionId, answers},
+        # which reveals correctIndex/explanation only after submit
+        # and updates userProgress exactly once.
+        from firebase_admin import firestore
+
+        session_id = uuid.uuid4().hex
+        now = int(time.time())
+        expires_at = now + 2 * 60 * 60
+        stored = []
+        public = []
+        for q in questions:
+            qid = uuid.uuid4().hex
+            stored.append({
+                "id": qid,
+                "subject": request.subject,
+                "topic": request.chapter,
+                "difficulty": "Medium",
+                "question": q["question"],
+                "options": q["options"],
+                "answer_index": q["answer_index"],
+                "correctAnswer": q["options"][q["answer_index"]],
+                "hint": q.get("hint") or None,
+                "explanation": q.get("explanation") or None,
+            })
+            public.append({
+                "id": qid,
+                "question": q["question"],
+                "options": q["options"],
+                "subject": request.subject,
+                "topic": request.chapter,
+                "difficulty": "Medium",
+            })
+        firestore.client().collection("quizSessions").document(
+            session_id
+        ).set({
+            "uid": current_user["uid"],
+            "subject": request.subject,
+            "mode": "rag_mock",
+            "status": "in_progress",
+            "createdAtEpoch": now,
+            "expiresAtEpoch": expires_at,
+            # Timestamp twin for an optional Firestore TTL policy on
+            # quizSessions.expiresAt (owner deploy step; expiry is
+            # enforced on submit either way).
+            "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc),
+            "questions": stored,
+        })
         return {
             "success": True,
+            "sessionId": session_id,
             "subject": request.subject,
             "chapter": request.chapter,
+            "total": len(public),
+            "expiresAtEpoch": expires_at,
             "ncert_grounded": bool(ncert_context),
-            "questions": questions
+            "questions": public
         }
 
     except HTTPException:
@@ -264,10 +324,10 @@ Format your response in clean sections:
 # ═══════════════════════════════════════════════════════════════════════════════
 import random
 
-class FlashcardRequest(BaseModel):
+class FlashcardRequest(_StrictModel):
     subject: str = Field(..., pattern=_SUBJECT)
     topic: str = Field(..., pattern=_TOPIC)
-    count: int = Field(default=5, ge=1, le=20)
+    count: StrictInt = Field(default=5, ge=1, le=20)
 
 @router.post("/generate-flashcards")
 def generate_flashcards(request: FlashcardRequest, current_user: dict = Depends(enforce_llm_rate_limit)):

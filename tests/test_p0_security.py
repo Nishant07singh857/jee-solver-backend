@@ -236,7 +236,7 @@ def test_route_inventory_all_protected_except_root_and_health():
     # mock/start, mock/submit (P2); mock-claim kept as retired 410.
     # +5 battle, +3 assessment (P3); +4 notifications (L20),
     # +1 metrics (L19).
-    assert len(protected) == 41, protected
+    assert len(protected) == 43, protected  # +1 quiz-submit (runtime F-1), +1 bank-quiz (PYQ bank session)
     assert "/api/v1/auth/signup" not in protected + public
 
 
@@ -244,6 +244,7 @@ def test_llm_routes_have_rate_limit_dependency():
     import main
     from app.core.rate_limit import (
         enforce_heavy_llm_rate_limit,
+        enforce_light_llm_rate_limit,
         enforce_llm_rate_limit,
     )
 
@@ -257,13 +258,12 @@ def test_llm_routes_have_rate_limit_dependency():
         "/api/v1/rag/photo-solve",
     }
     expected_standard = {
-        "/api/v1/questions/generate-explanation",
         "/api/v1/questions/chat",
         "/api/v1/mentor/ask",
         "/api/v1/rag/generate-flashcards",
         "/api/v1/users/save-memory",
     }
-    found_heavy, found_standard = set(), set()
+    found_heavy, found_standard, found_light = set(), set(), set()
     for route in main.app.routes:
         if not getattr(route, "methods", None):
             continue
@@ -272,8 +272,12 @@ def test_llm_routes_have_rate_limit_dependency():
             found_heavy.add(route.path)
         if enforce_llm_rate_limit in calls:
             found_standard.add(route.path)
+        if enforce_light_llm_rate_limit in calls:
+            found_light.add(route.path)
     assert found_heavy == expected_heavy
     assert found_standard == expected_standard
+    # Runtime F-2: explanations have their own generous bucket.
+    assert found_light == {"/api/v1/questions/generate-explanation"}
 
 
 # ---------- Fail-closed Firebase config ----------

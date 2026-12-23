@@ -9,7 +9,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from firebase_admin import firestore
-from pydantic import BaseModel, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from app.core.ai_memory import (
     build_memory_merge_prompt,
@@ -18,7 +18,7 @@ from app.core.ai_memory import (
     sanitize_untrusted_text,
 )
 from app.core.auth import require_same_uid
-from app.core.cache import cache_get, cache_set, ttl_from_env
+from app.core.cache import cache_get, cache_invalidate, cache_set, ttl_from_env
 from app.core.gemini_client import GeminiNotConfigured, generate_text
 from app.core.rate_limit import (
     enforce_llm_rate_limit,
@@ -40,6 +40,7 @@ from app.services.battle_service import (
 )
 from app.services.mock_bank import bank_by_id, load_bank, public_question
 from app.services.notification_service import notify_safely
+from app.core.request_context import current_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +182,21 @@ def _migration_updates(data: dict) -> tuple[int, dict]:
     return merged_balance(data, plan), (plan or {})
 
 
-class UpdateCoins(BaseModel):
+class _StrictModel(BaseModel):
+    # Runtime F-4: unknown fields are a 422, not silently ignored
+    # (e.g. a client-sent price/jeeCoins/isAdmin must fail loudly).
+    model_config = ConfigDict(extra="forbid")
+
+
+def _invalidate_leaderboard() -> None:
+    # Runtime F-3: coin changes must not wait out the 30s leaderboard
+    # TTL. Called after every successful coin-changing transaction
+    # (purchase, battle/mock/streak award, claim, legacy migration).
+    # Per-instance only, like the cache itself.
+    cache_invalidate("leaderboard:")
+
+
+class UpdateCoins(_StrictModel):
     # Optional/back-compat only: the authoritative uid is the verified
     # token's. A mismatching value is rejected with 403.
     uid: Optional[str] = Field(default=None, max_length=128)
@@ -197,29 +212,29 @@ class UpdateCoins(BaseModel):
     )
 
 
-class StorePurchase(BaseModel):
+class StorePurchase(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
     item_id: str = Field(..., min_length=1, max_length=64)
 
 
-class AvatarSelect(BaseModel):
+class AvatarSelect(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
     # null / "default" clears the selection back to the default avatar.
     avatar_id: Optional[str] = Field(default=None, max_length=64)
 
 
-class SessionSync(BaseModel):
+class SessionSync(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
 
 
-class MockStart(BaseModel):
+class MockStart(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
     difficulty: str = Field(
         default="standard", pattern=r"^(standard|advanced)$"
     )
 
 
-class MockAnswer(BaseModel):
+class MockAnswer(_StrictModel):
     questionId: str = Field(
         ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
     )
@@ -228,7 +243,7 @@ class MockAnswer(BaseModel):
     selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
 
 
-class MockSubmit(BaseModel):
+class MockSubmit(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
     attemptId: str = Field(
         ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
@@ -236,7 +251,7 @@ class MockSubmit(BaseModel):
     answers: List[MockAnswer] = Field(default_factory=list, max_length=200)
 
 
-class UpdateMemory(BaseModel):
+class UpdateMemory(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
     topic: str = Field(..., min_length=1, max_length=200)
     context: str = Field(default="", max_length=2000)
@@ -332,8 +347,15 @@ def session_sync(
                 }
             data = user_doc.to_dict() or {}
             balance, migration = _migration_updates(data)
-            if migration:
-                transaction.set(user_ref, migration, merge=True)
+            updates = dict(migration)
+            if "jeeCoins" not in data and "jeeCoins" not in updates:
+                # Backfill the field (runtime flow 11): without it
+                # Firestore order_by excludes the user from the
+                # leaderboard entirely. Value is the server-computed
+                # balance, so this mints nothing.
+                updates["jeeCoins"] = balance
+            if updates:
+                transaction.set(user_ref, updates, merge=True)
             return {
                 "success": True,
                 "exists": True,
@@ -345,7 +367,10 @@ def session_sync(
                 "legacyCoinsMerged": migration.get("legacyCoinsMergedAmount", 0),
             }
 
-        return _run_transaction(db, work)
+        result = _run_transaction(db, work)
+        if result.get("legacyCoinsMerged"):
+            _invalidate_leaderboard()
+        return result
     except HTTPException:
         raise
     except Exception:
@@ -481,6 +506,8 @@ def update_coins(request: UpdateCoins, current_user: dict = Depends(enforce_writ
             }
 
         result = _run_transaction(db, work)
+        if result.get("amountAwarded"):
+            _invalidate_leaderboard()
         if result.get("reason") == "battle_win":
             notify_safely(
                 db, uid, "battle_win", "You won the battle!",
@@ -515,11 +542,11 @@ def update_coins(request: UpdateCoins, current_user: dict = Depends(enforce_writ
 # and locked answers live in battlePrivate/{id} (server-only).
 # Pure rules: app/services/battle_service.py.
 
-class BattleMatchmake(BaseModel):
+class BattleMatchmake(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
 
 
-class BattleAnswer(BaseModel):
+class BattleAnswer(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
     questionIndex: StrictInt = Field(..., ge=0, le=20)
     # Index into the options exactly as the battle doc lists them;
@@ -527,7 +554,7 @@ class BattleAnswer(BaseModel):
     selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
 
 
-class BattleAction(BaseModel):
+class BattleAction(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
 
 
@@ -729,6 +756,7 @@ def _notify_battle_finished(db, battle_id, battle):
     """
     if not battle.pop("_justFinished", None):
         return
+    _invalidate_leaderboard()  # battle coins just moved (F-3)
     winner_uid = battle.get("winnerUid")
     for key in ("player1", "player2"):
         player = battle.get(key)
@@ -771,6 +799,14 @@ def battle_matchmake(
     (refresh-safe); an expired own room is cancelled and re-queued.
     Joining is a transaction re-check, so two players racing for the
     same room cannot both become player2.
+
+    Runtime flow 5 (battle refresh orphan): if the caller is already
+    in a *playing* battle, that battle is returned instead of
+    queueing a second room -- the frontend auto-matchmakes on page
+    mount, so a mid-battle refresh used to orphan the live battle
+    (opponent finished alone) and strand the refreshed user in a
+    new queue. A due battle is advanced first; if that finishes it,
+    matchmaking proceeds normally.
     """
     request = request or BattleMatchmake()
     uid = require_same_uid(current_user, request.uid)
@@ -778,6 +814,24 @@ def battle_matchmake(
         db = firestore.client()
         now = time.time()
         name = _battle_display_name(db, current_user, uid)
+        # Already playing? Return that battle (refresh-safe). Bounded
+        # scan reusing the (status, createdAtEpoch) composite index;
+        # playing battles are short-lived (5 timed questions).
+        for snap in (
+            db.collection("battles")
+            .where("status", "==", "playing")
+            .order_by("createdAtEpoch")
+            .limit(100)
+            .stream()
+        ):
+            battle = snap.to_dict() or {}
+            if _participant_key(battle, uid) is None:
+                continue
+            if advance_due(battle, now):
+                battle = _advance_battle(db, snap.id, uid)
+            if battle.get("status") == "playing":
+                return _battle_state(snap.id, battle)
+            break  # finished by the advance: fall through to queue
         # Bounded (L21): oldest waiting rooms first, capped scan --
         # an unbounded stream over every waiting battle would grow
         # with abuse/abandoned rooms. Needs the composite index
@@ -1228,7 +1282,10 @@ def store_purchase(request: StorePurchase, current_user: dict = Depends(enforce_
                 "unlocked_items": new_unlocked,
             }
 
-        return _run_transaction(db, work)
+        result = _run_transaction(db, work)
+        if not result.get("alreadyUnlocked"):
+            _invalidate_leaderboard()
+        return result
     except HTTPException:
         raise
     except Exception:
@@ -1421,6 +1478,9 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                 stored = dict(attempt.get("result") or {})
                 stored["alreadySubmitted"] = True
                 stored["amountAwarded"] = 0
+                # Runtime F-7: coinsAwarded must not keep showing the
+                # first submit's award on a resubmit.
+                stored["coinsAwarded"] = 0
                 stored["newBalance"] = current
                 return stored
             if int(time.time()) > int(attempt.get("expiresAtEpoch", 0)):
@@ -1534,6 +1594,8 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
             return result
 
         result = _run_transaction(db, work)
+        if result.get("amountAwarded"):
+            _invalidate_leaderboard()
         notify_safely(
             db, uid, "mock_complete", "Mock test complete",
             f"You scored {result.get('score', 0)} "
@@ -1568,6 +1630,7 @@ def mock_claim_retired(current_user: dict = Depends(enforce_write_rate_limit)):
                 "and submit answers to POST /api/v1/users/mock/submit."
             ),
             "code": "mock_claim_retired",
+            "requestId": current_request_id(),
         },
     )
 
@@ -1664,8 +1727,11 @@ def get_leaderboard(
     so they are held in-process for LEADERBOARD_CACHE_TTL_SECONDS
     (default 30, 0 disables) keyed by limit; ``isCurrentUser`` is
     rendered per request after the lookup and the doc id used for it
-    never leaves the server. Coin changes show up within one TTL --
-    there is no cross-instance invalidation (app/core/cache.py).
+    never leaves the server. Coin-changing handlers invalidate the
+    cache (runtime F-3), so purchases/awards show immediately on
+    this instance; other instances converge within one TTL
+    (app/core/cache.py). Users without a jeeCoins field yet are
+    included at 0 instead of vanishing from the board.
     The response itself stays ``Cache-Control: no-store`` because it
     is per-caller.
     """
@@ -1676,21 +1742,41 @@ def get_leaderboard(
         if rows is None:
             db = firestore.client()
             users_ref = db.collection("users").order_by("jeeCoins", direction=firestore.Query.DESCENDING).limit(limit)
-            rows = []
-            for doc in users_ref.stream():
-                data = doc.to_dict() or {}
+            def _row(doc_id, data):
                 name = data.get("displayName", data.get("name", "Anonymous"))
                 if not isinstance(name, str) or not name.strip():
                     name = "Anonymous"
-                rows.append({
-                    "docId": doc.id,
+                return {
+                    "docId": doc_id,
                     "name": name.strip()[:100],
                     "coins": _bounded_int(data.get("jeeCoins", 0)),
                     "streak": _bounded_int(
                         data.get("streak", 0), maximum=MAX_STREAK
                     ),
                     "battleWins": _bounded_int(data.get("battleWins", 0)),
-                })
+                }
+
+            rows = [
+                _row(doc.id, doc.to_dict() or {})
+                for doc in users_ref.stream()
+            ]
+            if len(rows) < limit:
+                # Runtime flow 11: order_by("jeeCoins") silently
+                # excludes users whose doc has no jeeCoins field yet
+                # (fresh signup before first coin event). They belong
+                # on the board at 0. Bounded fill scan; session/sync
+                # also backfills the field so this shrinks over time.
+                seen = {row["docId"] for row in rows}
+                for doc in db.collection("users").limit(500).stream():
+                    if len(rows) >= limit:
+                        break
+                    if doc.id in seen:
+                        continue
+                    data = doc.to_dict() or {}
+                    if "jeeCoins" in data:
+                        continue  # ranked query already covered them
+                    rows.append(_row(doc.id, data))
+                rows.sort(key=lambda row: -row["coins"])
             if ttl > 0:
                 cache_set(cache_key, rows, ttl)
 
@@ -1736,12 +1822,15 @@ def update_streak(
         def work(transaction):
             user_doc = transaction.get(user_ref)
             if not user_doc.exists:
-                transaction.set(
-                    user_ref,
-                    {"streak": 1, "lastActiveDate": today_str,
-                     "jeeCoins": 10},
-                    merge=True,
-                )
+                # displayName from the verified token (runtime flow
+                # 13): a streak-created doc used to show "Anonymous"
+                # on the leaderboard until a login merge happened.
+                new_doc = {"streak": 1, "lastActiveDate": today_str,
+                           "jeeCoins": 10}
+                name = _battle_display_name(db, current_user, uid)
+                if name and name != "Player":
+                    new_doc["displayName"] = name
+                transaction.set(user_ref, new_doc, merge=True)
                 return {"streak": 1, "bonus": 0, "dailyCoins": 10,
                         "newBalance": 10}
             data = user_doc.to_dict() or {}
@@ -1771,12 +1860,13 @@ def update_streak(
             elif new_streak % 7 == 0:
                 bonus = 50
             new_coins = min(MAX_BALANCE, current_coins + 10 + bonus)
-            transaction.set(
-                user_ref,
-                {**migration, "streak": new_streak,
-                 "lastActiveDate": today_str, "jeeCoins": new_coins},
-                merge=True,
-            )
+            updates = {**migration, "streak": new_streak,
+                       "lastActiveDate": today_str, "jeeCoins": new_coins}
+            if not data.get("displayName"):
+                name = _battle_display_name(db, current_user, uid)
+                if name and name != "Player":
+                    updates["displayName"] = name
+            transaction.set(user_ref, updates, merge=True)
             return {
                 "streak": new_streak,
                 "bonus": bonus,
@@ -1785,6 +1875,8 @@ def update_streak(
             }
 
         result = _run_transaction(db, work)
+        if result.get("dailyCoins") or result.get("bonus"):
+            _invalidate_leaderboard()
         streak = result.get("streak")
         if isinstance(streak, int) and streak >= 7 and (streak % 7 == 0 or streak == 30):
             # Milestone din hi notify hota hai (roz nahi -- spam).

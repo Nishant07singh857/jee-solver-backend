@@ -177,6 +177,7 @@ def test_every_protected_route_has_a_rate_limit_bucket():
 
     buckets = {
         rate_limit.enforce_llm_rate_limit,
+        rate_limit.enforce_light_llm_rate_limit,
         rate_limit.enforce_heavy_llm_rate_limit,
         rate_limit.enforce_read_rate_limit,
         rate_limit.enforce_write_rate_limit,

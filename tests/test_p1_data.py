@@ -208,13 +208,26 @@ def test_overall_empty_state_accuracy_is_null_not_zero(client):
 # ---------- record-progress actually records ----------
 
 def test_record_progress_writes_user_progress_doc(client, db):
+    # Runtime F-1: progress is recorded only for a server-verified
+    # answer (selectedIndex checked against the bank), never from
+    # the client's isCorrect claim.
+    db.store["questions"]["q123"] = {
+        "subject": "Physics", "topic": "Optics",
+        "question": "Q?", "options": ["a", "b", "c", "d"],
+        "answer_index": 1, "correctAnswer": "b",
+    }
     resp = client.post(
         "/api/v1/questions/record-progress",
-        json={"questionId": "q123", "isCorrect": True,
-              "isBookmarked": True, "subject": "Physics", "topic": "Optics"},
+        # Client claims isCorrect=False and a wrong subject/topic;
+        # the server derives all three from the bank row.
+        json={"questionId": "q123", "selectedIndex": 1,
+              "isCorrect": False, "isBookmarked": True,
+              "subject": "Chemistry", "topic": "Atoms"},
         headers=USER1,
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["isCorrect"] is True
+    assert resp.json()["data"]["progressRecorded"] is True
     assert "demo" not in resp.text.lower()
     doc = db.store["userProgress"]["user1_Physics_Optics"]
     assert doc["userId"] == "user1"          # uid from token
@@ -225,10 +238,22 @@ def test_record_progress_writes_user_progress_doc(client, db):
     assert type(doc["correctAttempts"]).__name__ == "Increment"
     assert "lastUpdated" in doc
     assert db.store["userBookmarks"]["user1"] == {"q123": True}
+    # Repeat: already recorded, counters do not move again.
+    resp = client.post(
+        "/api/v1/questions/record-progress",
+        json={"questionId": "q123", "selectedIndex": 0},
+        headers=USER1,
+    )
+    assert resp.json()["data"]["alreadyRecorded"] is True
+    assert resp.json()["data"]["progressRecorded"] is False
 
 
 def test_record_progress_defaults_match_frontend_payload(client, db):
-    """The current frontend sends only questionId/isCorrect/isBookmarked."""
+    """Old payload (isCorrect only, unknown id): bookmark-only.
+
+    No attempt is recorded -- the client's correctness claim is not
+    trusted and an unknown question cannot be verified.
+    """
     resp = client.post(
         "/api/v1/questions/record-progress",
         json={"questionId": "unknown", "isCorrect": False,
@@ -236,9 +261,8 @@ def test_record_progress_defaults_match_frontend_payload(client, db):
         headers=USER2,
     )
     assert resp.status_code == 200
-    doc = db.store["userProgress"]["user2_General_Unknown"]
-    assert doc["userId"] == "user2"
-    assert "userBookmarks" not in db.store or not db.store.get("userBookmarks")
+    assert resp.json()["data"]["progressRecorded"] is False
+    assert "userProgress" not in db.store or not db.store.get("userProgress")
 
 
 def test_record_progress_requires_auth_and_valid_input(client):

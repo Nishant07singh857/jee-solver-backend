@@ -28,10 +28,17 @@ The fix treats memory as untrusted data at every boundary:
 Sanitisation is defence-in-depth, not a proof: the structural
 separation (data block + never-follow instruction) is the primary
 control, pattern dropping is the second layer.
+
+Runtime fix (M-1, stored XSS): HTML tags are also stripped on every
+path. No frontend page renders ai_memory as HTML today, but the
+payload used to be stored verbatim -- one future
+dangerouslySetInnerHTML would have made it live. Stripping at the
+sanitiser covers write, merge-output and legacy-read paths at once.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import re
 
@@ -68,6 +75,25 @@ _INSTRUCTION_LIKE = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+# HTML tags / comments / declarations, plus an unterminated tag at
+# end-of-string ("<img src=x onerror=..." with no closing ">").
+# A bare math "<" before a space/digit ("a < b", "x<5") is not
+# tag-shaped and survives.
+_HTML_TAG = re.compile(
+    r"<!--.*?-->|<!\[CDATA\[.*?\]\]>|</?[A-Za-z][^>]*>|<![^>]*>",
+    re.DOTALL,
+)
+_HTML_TAG_UNTERMINATED = re.compile(r"</?[A-Za-z][^>]*$")
+
+
+def strip_html(text: str) -> str:
+    """Remove HTML markup, incl. entity-encoded tags (&lt;script&gt;)."""
+    # Unescape first so &lt;script&gt; becomes a tag we then strip,
+    # instead of surviving to be unescaped by some future renderer.
+    cleaned = html.unescape(text)
+    cleaned = _HTML_TAG.sub(" ", cleaned)
+    cleaned = _HTML_TAG_UNTERMINATED.sub(" ", cleaned)
+    return cleaned
 
 
 def sanitize_untrusted_text(text: object, max_chars: int) -> str:
@@ -76,6 +102,7 @@ def sanitize_untrusted_text(text: object, max_chars: int) -> str:
         return ""
     cleaned = _INVISIBLE.sub("", text)
     cleaned = _CONTROL.sub(" ", cleaned)
+    cleaned = strip_html(cleaned)
     # Neutralise our own data-block delimiters if the payload tries to
     # close the block early.
     cleaned = cleaned.replace("<untrusted_student_data>", " ")

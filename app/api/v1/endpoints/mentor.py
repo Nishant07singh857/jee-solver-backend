@@ -2,7 +2,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 import os
 from firebase_admin import firestore
 from typing import Optional
@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 class VoiceQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     # Length cap: a voice query is a sentence or two; anything huge is
     # prompt-cost abuse, not a student doubt.
     query: str = Field(..., min_length=1, max_length=2000)
