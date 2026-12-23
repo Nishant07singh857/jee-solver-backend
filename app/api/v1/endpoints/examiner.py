@@ -1,24 +1,22 @@
-from fastapi import APIRouter, File, UploadFile, HTTPException
-import google.generativeai as genai
-import os
-import io
-from PIL import Image
+import logging
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
+
+from app.core.gemini_client import GeminiNotConfigured, generate_text
+from app.core.rate_limit import enforce_heavy_llm_rate_limit
+from app.core.upload_validation import read_validated_image
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 @router.post("/check-attempt")
-async def check_attempt(file: UploadFile = File(...)):
+async def check_attempt(file: UploadFile = File(...), current_user: dict = Depends(enforce_heavy_llm_rate_limit)):
+    # Validate type/size/pixels before any AI call (400/413 on bad files).
+    image = await read_validated_image(file)
     try:
-        gemini_key = os.getenv("GEMINI_API_KEY")
-        if not gemini_key:
-            raise HTTPException(status_code=500, detail="Gemini key not configured")
-        
-        genai.configure(api_key=gemini_key)
-        model = genai.GenerativeModel("gemini-2.5-flash")
 
-        image_data = await file.read()
-        image = Image.open(io.BytesIO(image_data))
-        
         prompt = (
             "You are an expert IIT JEE Examiner. The attached image contains a student's handwritten attempt at a Physics, Chemistry, or Math question. "
             "Your job is NOT just to provide the correct solution. Your job is to act like a strict but helpful teacher: "
@@ -29,9 +27,18 @@ async def check_attempt(file: UploadFile = File(...)):
             "Keep the tone encouraging."
         )
 
-        response = model.generate_content([prompt, image])
-        
-        return {"feedback": response.text}
+        feedback = await run_in_threadpool(
+            generate_text, [prompt, image]
+        )
+        return {"feedback": feedback}
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"AI Examiner Error: {str(e)}")
+    except HTTPException:
+        raise
+    except GeminiNotConfigured:
+        raise HTTPException(status_code=500, detail="AI service is unavailable.")
+    except Exception:
+        logger.exception("AI examiner request failed")
+        raise HTTPException(
+            status_code=500,
+            detail="AI examiner is unavailable right now. Please try again later.",
+        )

@@ -5,6 +5,37 @@ node_modules/
 *.jsonl
 
 .env
-.env.local
+.env.*
+!.env.example
 .DS_Store
 faiss_index/
+
+# Firebase service-account keys must never be committed.
+serviceAccountKey.json
+*serviceAccount*.json
+
+# Python bytecode / test + coverage junk (P2)
+*.pyc
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+.venv/
+
+# Credential material + local env tooling (P3 re-audit). The repo once
+# had a committed Firebase Admin key; these patterns make the whole
+# class of accident harder. (.env.example stays tracked, above.)
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Coverage report CI uploads as an artifact (P3)
+coverage.xml
+
+# NOTE: knowledge_base/*.pdf are deliberately NOT ignored — they are
+# tracked via Git LFS (.gitattributes). Do not add *.pdf here.

@@ -1,0 +1,22 @@
+# Line endings (P3 re-audit): store text files with LF in the repo
+# regardless of the contributor's OS. No CRLF files exist in the
+# tree today (verified by grep); if renormalization is ever needed,
+# commit it separately (`git add --renormalize .`).
+# ORDER MATTERS: in .gitattributes the later matching line wins per
+# attribute, so the *.pdf LFS rule must stay LAST — its -text has to
+# override the text=auto above, or line-ending conversion could be
+# applied to LFS-tracked PDFs.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+
+# Git LFS tracking (P2, 2026-12-23).
+# knowledge_base holds ~89 MB of PDFs; storing them as regular git
+# blobs bloats every clone forever. Track PDFs in LFS instead.
+# NOTE: this file only affects NEW commits. PDFs already in history
+# stay as blobs until the owner runs the history migration described
+# in the deploy checklist (git lfs migrate import) — that rewrites
+# history and needs a force-push, so it is an owner decision.
+*.pdf filter=lfs diff=lfs merge=lfs -text

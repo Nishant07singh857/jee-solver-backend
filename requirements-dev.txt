@@ -1,0 +1,9 @@
+# Test/CI-only dependencies. Install together with requirements.txt:
+#   pip install -r requirements.txt -r requirements-dev.txt
+# Everything is exact-pinned so CI is reproducible; Dependabot's pip
+# ecosystem proposes bumps, and CI pip-audit audits this file too
+# (dev tools run in CI with repo access, so their CVEs count).
+pytest==9.0.3  # P3: 8.4.1 had PYSEC-2026-1845 (fix 9.0.3), found by pip-audit
+httpx==0.28.1
+pytest-cov==7.1.0  # CI coverage report + floor (see ci.yml)
+pip-audit==2.10.1  # CI dependency-audit gate (see ci.yml); pinned, not pip-installed ad hoc

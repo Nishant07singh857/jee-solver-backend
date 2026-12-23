@@ -1,0 +1,326 @@
+rules_version = '2';
+
+// JEE Solver Firestore Security Rules (P1, SEC-04).
+//
+// Principles:
+// - Default deny: anything not explicitly allowed below is denied.
+// - A user can only read/write their own data.
+// - Coin/balance/streak/memory fields on users/{uid} are NEVER writable
+//   from a client; only the backend (Admin SDK, which bypasses rules)
+//   changes them. Store purchase, server-scored mock tests and battle
+//   coins/battleWins all go through backend endpoints
+//   (POST /users/store/purchase, /users/mock/start + /users/mock/submit,
+//   /users/update-coins, /users/session/sync for the one-time legacy
+//   stats.jeeCoins merge) with coinAwards/mockAttempts docs in
+//   server-only collections (covered by the default deny below).
+// - P3: users/{uid} updates are allowlisted to profile fields only
+//   (previously any non-protected field could be added, e.g. a forged
+//   assessment summary or a 1MB junk blob); assessment results
+//   (lastAssessment/assessmentHistory) and the assessmentAttempts /
+//   mockAttempts / coinAwards collections are server-only.
+// - Battles are server-written only (P3 server-scored battle):
+//   participants may get their own battle doc for realtime sync, but
+//   no client may list/create/update/delete battles, and
+//   battlePrivate (answer key + locked answers) is server-only.
+// - The leaderboard is served by the authenticated backend endpoint
+//   (Admin SDK); clients cannot list/read other users' docs directly,
+//   because a users doc also contains private fields (ai_memory).
+//
+// OWNER ACTION: review these rules, deploy them
+// (firebase deploy --only firestore:rules, or paste into Firebase
+// Console -> Firestore -> Rules), and verify the live rules in the
+// console. Nothing in this repo can deploy or verify them for you.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function ownsField(data) {
+      return signedIn() && data.get('userId', '') == request.auth.uid;
+    }
+
+    // ----------------------------------------------------------------
+    // users/{uid}: private profile. Economy fields are server-only.
+    // ----------------------------------------------------------------
+    match /users/{uid} {
+      function protectedFields() {
+        return ['jeeCoins', 'stats', 'streak', 'lastActiveDate',
+                'battleWins', 'unlocked_items', 'selectedAvatar',
+                'ai_memory', 'mockCoinAwards', 'coinAwards',
+                'legacyCoinsMigrated', 'legacyCoinsMergedAmount',
+                'lastMockCoinAwardDate',
+                'lastAssessment', 'assessmentHistory'];
+      }
+
+      function validProfile(data) {
+        return (!('displayName' in data)
+                  || (data.displayName is string
+                      && data.displayName.size() >= 1
+                      && data.displayName.size() <= 100))
+            && (!('name' in data)
+                  || (data.name is string
+                      && data.name.size() >= 1
+                      && data.name.size() <= 100))
+            && (!('email' in data)
+                  || (data.email is string && data.email.size() <= 254))
+            && (!('dailyGoal' in data)
+                  || (data.dailyGoal is int
+                      && data.dailyGoal >= 1
+                      && data.dailyGoal <= 500))
+            && (!('photoURL' in data)
+                  || data.photoURL == null
+                  || (data.photoURL is string
+                      && data.photoURL.size() <= 2048
+                      && data.photoURL.matches('^https://.*')))
+            // A profile email, when present, must be the account's
+            // own verified-token email -- not someone else's.
+            && (!('email' in data)
+                  || request.auth.token.get('email', '') == data.email);
+      }
+
+      function profileFields() {
+        return ['displayName', 'name', 'photoURL', 'email',
+                'dailyGoal', 'createdAt', 'updatedAt'];
+      }
+
+      // Own doc only. No list: leaderboard goes through the backend.
+      allow get: if isSelf(uid);
+      allow list: if false;
+
+      // A client may create only a bare profile -- no coins/stats/etc.
+      allow create: if isSelf(uid)
+                    && !request.resource.data.keys().hasAny(protectedFields())
+                    && request.resource.data.keys().hasOnly(profileFields())
+                    && validProfile(request.resource.data);
+
+      // Updates may touch ONLY profile fields (allowlist, P3): no
+      // protected field, and no arbitrary new field either. This is
+      // what stops a client forging lastAssessment, an isAdmin flag,
+      // or stuffing the doc with junk. createdAt is immutable.
+      allow update: if isSelf(uid)
+                    && request.resource.data.diff(resource.data)
+                         .affectedKeys().hasOnly(profileFields())
+                    && !request.resource.data.diff(resource.data)
+                         .affectedKeys().hasAny(protectedFields())
+                    && (!('createdAt' in resource.data)
+                        || request.resource.data.get('createdAt', null)
+                             == resource.data.createdAt)
+                    && validProfile(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // ----------------------------------------------------------------
+    // quizResults/{id}: owner-only, create-only (results are immutable).
+    // ----------------------------------------------------------------
+    match /quizResults/{resultId} {
+      allow get, list: if ownsField(resource.data);
+
+      allow create: if ownsField(request.resource.data)
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'quizTitle', 'totalQuestions', 'correctAnswers',
+              'accuracy', 'timeSpent', 'completedAt', 'startedAt',
+              'questions', 'subject', 'difficulty'])
+        && request.resource.data.totalQuestions is int
+        && request.resource.data.totalQuestions >= 0
+        && request.resource.data.totalQuestions <= 200
+        && request.resource.data.correctAnswers is int
+        && request.resource.data.correctAnswers >= 0
+        && request.resource.data.correctAnswers
+             <= request.resource.data.totalQuestions
+        && request.resource.data.get('accuracy', 0) is number
+        && request.resource.data.get('accuracy', 0) >= 0
+        && request.resource.data.get('accuracy', 0) <= 100
+        && request.resource.data.get('timeSpent', 0) is number
+        && request.resource.data.get('timeSpent', 0) >= 0
+        && request.resource.data.get('timeSpent', 0) <= 86400
+        && request.resource.data.get('questions', []) is list
+        && request.resource.data.get('questions', []).size() <= 200
+        && request.resource.data.get('quizTitle', '') is string
+        && request.resource.data.get('quizTitle', '').size() <= 200
+        && request.resource.data.get('subject', '') is string
+        && request.resource.data.get('subject', '').size() <= 50
+        && request.resource.data.get('difficulty', '') is string
+        && request.resource.data.get('difficulty', '').size() <= 50
+        && request.resource.data.get('completedAt', request.time)
+             is timestamp
+        && request.resource.data.get('startedAt', request.time)
+             is timestamp;
+
+      allow update, delete: if false;
+    }
+
+    // ----------------------------------------------------------------
+    // mistakeBank/{id}: owner-only; only review progress may change.
+    // ----------------------------------------------------------------
+    match /mistakeBank/{mistakeId} {
+      allow get, list: if ownsField(resource.data);
+
+      allow create: if ownsField(request.resource.data)
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'question', 'options', 'correctAnswer',
+              'userAnswer', 'explanation', 'subject', 'topic', 'addedAt',
+              'nextReviewDate', 'reviewSchedule', 'reviewCount', 'mastered'])
+        && request.resource.data.get('question', '') is string
+        && request.resource.data.get('question', '').size() <= 5000
+        && request.resource.data.get('explanation', '') is string
+        && request.resource.data.get('explanation', '').size() <= 10000
+        && request.resource.data.get('options', []) is list
+        && request.resource.data.get('options', []).size() <= 10
+        && request.resource.data.get('subject', '') is string
+        && request.resource.data.get('subject', '').size() <= 100
+        && request.resource.data.get('topic', '') is string
+        && request.resource.data.get('topic', '').size() <= 100
+        && request.resource.data.get('correctAnswer', '') is string
+        && request.resource.data.get('correctAnswer', '').size() <= 2000
+        && request.resource.data.get('userAnswer', '') is string
+        && request.resource.data.get('userAnswer', '').size() <= 2000
+        && request.resource.data.get('nextReviewDate', '') is string
+        && request.resource.data.get('nextReviewDate', '').size() <= 64
+        && request.resource.data.get('reviewSchedule', []) is list
+        && request.resource.data.get('reviewSchedule', []).size() <= 10
+        && request.resource.data.get('reviewCount', 0) == 0
+        && request.resource.data.get('mastered', false) == false;
+
+      allow update: if ownsField(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['reviewCount', 'mastered', 'nextReviewDate',
+                       'lastReviewed'])
+        && request.resource.data.get('reviewCount', 0) is int
+        && request.resource.data.get('reviewCount', 0) >= 0
+        && request.resource.data.get('reviewCount', 0) <= 10
+        && request.resource.data.get('mastered', false) is bool
+        && request.resource.data.get('nextReviewDate', '') is string
+        && request.resource.data.get('nextReviewDate', '').size() <= 64
+        && request.resource.data.get('lastReviewed', request.time)
+             is timestamp;
+
+      allow delete: if false;
+    }
+
+    // ----------------------------------------------------------------
+    // userProgress/{id}: doc ids are "{uid}_..." and most docs also
+    // carry userId (some revision merge-writes carry only flags, so
+    // ownership accepts either signal, but writes must match the id).
+    // ----------------------------------------------------------------
+    match /userProgress/{progressId} {
+      function idIsMine() {
+        return signedIn()
+            && progressId.matches('^' + request.auth.uid + '_.*');
+      }
+
+      function validProgress(data) {
+        return data.keys().hasOnly(
+                 ['userId', 'subject', 'topic', 'questionId',
+                  'totalAttempts', 'correctAttempts', 'revisedCount',
+                  'isBookmarked', 'isMastered', 'lastUpdated',
+                  'firstRevised', 'lastRevised', 'revisedAt',
+                  'masteredAt'])
+            && data.get('userId', request.auth.uid) == request.auth.uid
+            && data.get('subject', '') is string
+            && data.get('subject', '').size() <= 100
+            && data.get('topic', '') is string
+            && data.get('topic', '').size() <= 100
+            && data.get('questionId', '') is string
+            && data.get('questionId', '').size() <= 200
+            && data.get('totalAttempts', 0) is int
+            && data.get('totalAttempts', 0) >= 0
+            && data.get('totalAttempts', 0) <= 1000000
+            && data.get('correctAttempts', 0) is int
+            && data.get('correctAttempts', 0) >= 0
+            && data.get('correctAttempts', 0)
+                 <= data.get('totalAttempts', 0)
+            && data.get('revisedCount', 0) is int
+            && data.get('revisedCount', 0) >= 0
+            && data.get('revisedCount', 0) <= 1000000
+            && data.get('revisedAt', []) is list
+            && data.get('revisedAt', []).size() <= 100
+            && data.get('isBookmarked', false) is bool
+            && data.get('isMastered', false) is bool;
+      }
+
+      allow get: if ownsField(resource.data) || idIsMine();
+      allow list: if ownsField(resource.data);
+      allow create: if idIsMine() && validProgress(request.resource.data);
+      allow update: if idIsMine()
+                    && (ownsField(resource.data)
+                        || resource.data.get('userId', '') == '')
+                    && validProgress(request.resource.data);
+      allow delete: if false;
+    }
+
+    // ----------------------------------------------------------------
+    // userBookmarks/{uid}: one doc per user, owner only.
+    // ----------------------------------------------------------------
+    match /userBookmarks/{uid} {
+      allow get: if isSelf(uid);
+      allow list: if false;
+      allow create, update: if isSelf(uid)
+                            && request.resource.data.size() <= 1000;
+      allow delete: if false;
+    }
+
+    // ----------------------------------------------------------------
+    // battles/{id}: server-written only (P3 server-scored battle).
+    // Clients read their own battle for realtime sync; matchmaking,
+    // scoring, advancing, leaving and coin awards are all backend
+    // (Admin SDK) operations. No client create/update/delete, and no
+    // list: matchmaking is a server query, so waiting rooms (and
+    // their questions) are not enumerable by clients.
+    // ----------------------------------------------------------------
+    match /battles/{battleId} {
+      function isParticipant(data) {
+        return signedIn()
+            && (data.player1.uid == request.auth.uid
+                || (data.get('player2', null) != null
+                    && data.player2.uid == request.auth.uid));
+      }
+
+      allow get: if isParticipant(resource.data);
+      allow list, create, update, delete: if false;
+    }
+
+    // battlePrivate/{id}: correct indexes + locked answers.
+    // Server-only; explicit deny (default deny already covers it).
+    match /battlePrivate/{battleId} {
+      allow read, write: if false;
+    }
+
+    // ----------------------------------------------------------------
+    // questions/{id}: shared question pool. Authenticated read only;
+    // writes happen via backend/Admin SDK (generate-quiz), never client.
+    // ----------------------------------------------------------------
+    match /questions/{questionId} {
+      allow get, list: if signedIn();
+      allow create, update, delete: if false;
+    }
+
+    // ----------------------------------------------------------------
+    // Server-only collections (Admin SDK bypasses rules; clients get
+    // nothing): coin award idempotency, mock attempts, assessment
+    // attempts. Explicit, so a future edit cannot accidentally open
+    // them via the catch-all.
+    // ----------------------------------------------------------------
+    match /coinAwards/{docId} {
+      allow read, write: if false;
+    }
+    match /mockAttempts/{docId} {
+      allow read, write: if false;
+    }
+    match /assessmentAttempts/{docId} {
+      allow read, write: if false;
+    }
+
+    // Default deny for every other collection/document.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

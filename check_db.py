@@ -1,15 +1,20 @@
-import firebase_admin
-from firebase_admin import credentials, firestore
-import os
+import sys
 
-# 1. Firebase Initialize karein
-if not firebase_admin._apps:
-    try:
-        cred = credentials.Certificate("serviceAccountKey.json")
-        firebase_admin.initialize_app(cred)
-    except Exception as e:
-        print(f"❌ Error: serviceAccountKey.json nahi mili ya galat hai.\n{e}")
-        exit()
+from dotenv import load_dotenv
+from firebase_admin import firestore
+
+from app.core.firebase_init import FirebaseConfigError, init_firebase
+
+load_dotenv()
+
+# 1. Firebase Initialize karein — credential sirf env se
+#    (FIREBASE_SERVICE_ACCOUNT_JSON ya repo ke bahar
+#    GOOGLE_APPLICATION_CREDENTIALS). Fail closed.
+try:
+    init_firebase()
+except FirebaseConfigError as e:
+    print(f"❌ Firebase configuration error: {e}")
+    sys.exit(1)
 
 db = firestore.client()
 
