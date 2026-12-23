@@ -1,0 +1,464 @@
+"""Diagnostic assessment: server-scored, no coins (P3).
+
+Replaces the old client-side assessment page that showed every user
+the same fabricated score/rank. This is a *diagnostic*: it measures
+subject-wise strengths from the existing 29-question bank
+(Physics 13 / Chemistry 8 / Maths 8) and awards **no coins** -- paying
+for a diagnostic would incentivise gaming the measurement, and the
+mock test already owns the coin economy.
+
+Contract (frontend assessment page builds on exactly this):
+
+    POST /api/v1/users/assessment/start      (auth, body optional)
+      body: { "uid": "<optional, must match token>" }
+      200: { success, diagnostic: true, coinsAwarded: 0, attemptId,
+             total, maxScore, marksCorrect: 4, marksIncorrect: -1,
+             durationSeconds, startedAtEpoch, expiresAtEpoch,
+             subjects: [ { subject, total } ],
+             questions: [ { id, subject, topic, question,
+                            options[4] } ] }
+           // answer key / hint / explanation are NEVER in start.
+           // question + option order shuffled per attempt.
+           // Idempotent-ish: if the user already has an unexpired
+           // in-progress attempt, that same attempt is returned
+           // (resumed: true) instead of minting a new document.
+
+    POST /api/v1/users/assessment/submit     (auth)
+      body: { uid?, attemptId,
+              answers: [ { questionId, selectedIndex } ] }
+            // selectedIndex indexes start's options[]; null or an
+            // omitted question = unattempted. Client-sent score /
+            // correct / coins fields are ignored (unknown fields are
+            // dropped by the request model).
+      200: { success, diagnostic: true, coinsAwarded: 0, attemptId,
+             alreadySubmitted, total, correct, incorrect,
+             unattempted, score, maxScore, accuracy,
+             subjectBreakdown: [ { subject, total, correct,
+               incorrect, unattempted, score, maxScore,
+               accuracy } ],
+             weakTopics: [ { subject, topic, incorrect,
+                             unattempted } ],
+             results: [ { questionId, subject, topic,
+               selectedIndex, correctIndex, correctAnswer,
+               isCorrect, hint, explanation } ],
+             submittedAtEpoch }
+           // score = +4*correct -1*incorrect (JEE pattern).
+           // accuracy = correct/total*100, 1 decimal, null if
+           // total is 0. Repeat submit returns the stored result
+           // with alreadySubmitted: true and writes nothing again.
+      400 unknown/duplicate question or index out of range
+      404 attempt missing OR owned by someone else (identical)
+      410 attempt expired (duration + 15 min grace)
+
+    GET /api/v1/users/assessment/history     (auth)
+      200: { success, lastAssessment: <summary|null>,
+             assessmentHistory: [ <summary>, ... ] }  // newest first
+           summary = { attemptId, submittedAtEpoch, total, correct,
+             incorrect, unattempted, score, maxScore, accuracy,
+             subjectBreakdown }
+
+Storage: attempts in ``assessmentAttempts/{attemptId}`` (server-only
+collection; firestore.rules default-denies it for clients), latest
+summary + capped history (20) on ``users/{uid}`` as ``lastAssessment``
+/ ``assessmentHistory`` (protected fields in the rules -- clients
+cannot forge a diagnostic result).
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import time
+import uuid
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from firebase_admin import firestore
+from pydantic import BaseModel, Field, StrictInt
+
+from app.core.auth import require_same_uid
+from app.core.rate_limit import enforce_read_rate_limit, enforce_write_rate_limit
+from app.services.mock_bank import bank_by_id, load_bank, public_question
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+ASSESSMENT_DURATION_SECONDS = 45 * 60
+ASSESSMENT_SUBMIT_GRACE_SECONDS = 15 * 60
+MARKS_CORRECT = 4
+MARKS_INCORRECT = -1
+HISTORY_LIMIT = 20
+SUBJECT_ORDER = ("Physics", "Chemistry", "Maths")
+
+
+class AssessmentStart(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+
+
+class AssessmentAnswer(BaseModel):
+    questionId: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
+
+
+class AssessmentSubmit(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+    attemptId: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    answers: List[AssessmentAnswer] = Field(
+        default_factory=list, max_length=100
+    )
+
+
+def _run_transaction(db, work):
+    @firestore.transactional
+    def _wrapped(transaction):
+        return work(transaction)
+
+    return _wrapped(db.transaction())
+
+
+def _accuracy(correct: int, total: int):
+    return round(correct / total * 100, 1) if total > 0 else None
+
+
+def _start_response(attempt_id: str, attempt: dict, bank: dict,
+                    resumed: bool) -> dict:
+    questions = []
+    subjects: dict[str, int] = {}
+    for qid in attempt.get("questionIds") or []:
+        question = bank.get(qid)
+        if question is None:
+            continue
+        order = (attempt.get("optionOrders") or {}).get(qid) or list(
+            range(len(question["options"]))
+        )
+        questions.append(
+            public_question(
+                question, [question["options"][i] for i in order]
+            )
+        )
+        subjects[question["subject"]] = subjects.get(question["subject"], 0) + 1
+    return {
+        "success": True,
+        "diagnostic": True,
+        "coinsAwarded": 0,
+        "attemptId": attempt_id,
+        "resumed": resumed,
+        "total": len(questions),
+        "maxScore": len(questions) * MARKS_CORRECT,
+        "marksCorrect": MARKS_CORRECT,
+        "marksIncorrect": MARKS_INCORRECT,
+        "durationSeconds": ASSESSMENT_DURATION_SECONDS,
+        "startedAtEpoch": attempt.get("createdAtEpoch"),
+        "expiresAtEpoch": attempt.get("expiresAtEpoch"),
+        "subjects": [
+            {"subject": s, "total": subjects[s]}
+            for s in SUBJECT_ORDER
+            if s in subjects
+        ] + [
+            {"subject": s, "total": n}
+            for s, n in subjects.items()
+            if s not in SUBJECT_ORDER
+        ],
+        "questions": questions,
+    }
+
+
+@router.post("/assessment/start")
+def assessment_start(
+    request: Optional[AssessmentStart] = None,
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    """Start (or resume) a diagnostic attempt; questions, no key."""
+    uid = require_same_uid(current_user, request.uid if request else None)
+    try:
+        db = firestore.client()
+        bank = bank_by_id()
+        now = int(time.time())
+
+        # Resume an unexpired in-progress attempt instead of minting
+        # unbounded attempt documents on every page load / retry.
+        existing = (
+            db.collection("assessmentAttempts")
+            .where("uid", "==", uid)
+            .where("status", "==", "in_progress")
+            .limit(5)
+            .stream()
+        )
+        for doc in existing:
+            attempt = doc.to_dict() or {}
+            if int(attempt.get("expiresAtEpoch", 0)) > now:
+                return _start_response(doc.id, attempt, bank, resumed=True)
+
+        questions = list(load_bank())
+        rng = random.SystemRandom()
+        rng.shuffle(questions)
+        attempt_id = uuid.uuid4().hex
+        attempt = {
+            "uid": uid,
+            "status": "in_progress",
+            "questionIds": [q["id"] for q in questions],
+            "optionOrders": {},
+            "createdAtEpoch": now,
+            "expiresAtEpoch": (
+                now
+                + ASSESSMENT_DURATION_SECONDS
+                + ASSESSMENT_SUBMIT_GRACE_SECONDS
+            ),
+        }
+        for question in questions:
+            order = list(range(len(question["options"])))
+            rng.shuffle(order)
+            attempt["optionOrders"][question["id"]] = order
+        db.collection("assessmentAttempts").document(attempt_id).set(attempt)
+        return _start_response(attempt_id, attempt, bank, resumed=False)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("assessment start failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not start the assessment. Please try again later.",
+        )
+
+
+@router.post("/assessment/submit")
+def assessment_submit(
+    request: AssessmentSubmit,
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    """Score an assessment attempt server-side. No coins, ever."""
+    uid = require_same_uid(current_user, request.uid)
+    answers: dict[str, Optional[int]] = {}
+    for answer in request.answers:
+        if answer.questionId in answers:
+            raise HTTPException(
+                status_code=400,
+                detail="Duplicate answer for the same question.",
+            )
+        answers[answer.questionId] = answer.selectedIndex
+    try:
+        db = firestore.client()
+        user_ref = db.collection("users").document(uid)
+        attempt_ref = db.collection("assessmentAttempts").document(
+            request.attemptId
+        )
+        bank = bank_by_id()
+
+        def work(transaction):
+            attempt_doc = transaction.get(attempt_ref)
+            attempt = (attempt_doc.to_dict() or {}) if attempt_doc.exists else {}
+            if not attempt_doc.exists or attempt.get("uid") != uid:
+                raise HTTPException(
+                    status_code=404, detail="Assessment attempt not found."
+                )
+            if attempt.get("status") == "submitted":
+                stored = dict(attempt.get("result") or {})
+                stored["alreadySubmitted"] = True
+                return stored
+            if int(time.time()) > int(attempt.get("expiresAtEpoch", 0)):
+                raise HTTPException(
+                    status_code=410,
+                    detail=(
+                        "This assessment attempt has expired. "
+                        "Start a new attempt."
+                    ),
+                )
+
+            question_ids = attempt.get("questionIds") or []
+            option_orders = attempt.get("optionOrders") or {}
+            if set(answers) - set(question_ids):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Answers contain questions that are not in "
+                        "this attempt."
+                    ),
+                )
+
+            per_subject: dict[str, dict] = {}
+            per_topic: dict[tuple[str, str], dict] = {}
+            results = []
+            correct = incorrect = unattempted = 0
+            for qid in question_ids:
+                question = bank.get(qid)
+                if question is None:
+                    continue
+                order = option_orders.get(qid) or list(
+                    range(len(question["options"]))
+                )
+                shuffled = [question["options"][i] for i in order]
+                correct_index = shuffled.index(question["correctAnswer"])
+                selected = answers.get(qid)
+                if selected is not None and not (0 <= selected < len(shuffled)):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Selected option index is out of range.",
+                    )
+                if selected is None:
+                    outcome = "unattempted"
+                    unattempted += 1
+                elif shuffled[selected] == question["correctAnswer"]:
+                    # Text compare: duplicated correct-option text in
+                    # the bank must count either identical pick correct.
+                    outcome = "correct"
+                    correct += 1
+                else:
+                    outcome = "incorrect"
+                    incorrect += 1
+
+                subj = per_subject.setdefault(
+                    question["subject"],
+                    {"subject": question["subject"], "total": 0,
+                     "correct": 0, "incorrect": 0, "unattempted": 0},
+                )
+                subj["total"] += 1
+                subj[outcome] += 1
+                topic_key = (question["subject"], question["topic"])
+                topic = per_topic.setdefault(
+                    topic_key,
+                    {"subject": question["subject"],
+                     "topic": question["topic"],
+                     "incorrect": 0, "unattempted": 0},
+                )
+                if outcome in ("incorrect", "unattempted"):
+                    topic[outcome] += 1
+
+                results.append({
+                    "questionId": qid,
+                    "subject": question["subject"],
+                    "topic": question["topic"],
+                    "selectedIndex": selected,
+                    "correctIndex": correct_index,
+                    "correctAnswer": question["correctAnswer"],
+                    "isCorrect": outcome == "correct",
+                    "hint": question.get("hint", ""),
+                    "explanation": question.get("explanation", ""),
+                })
+
+            total = len(results)
+            score = correct * MARKS_CORRECT + incorrect * MARKS_INCORRECT
+            breakdown = []
+            for subject in SUBJECT_ORDER + tuple(
+                s for s in per_subject if s not in SUBJECT_ORDER
+            ):
+                if subject not in per_subject:
+                    continue
+                stats = per_subject[subject]
+                breakdown.append({
+                    **stats,
+                    "score": (
+                        stats["correct"] * MARKS_CORRECT
+                        + stats["incorrect"] * MARKS_INCORRECT
+                    ),
+                    "maxScore": stats["total"] * MARKS_CORRECT,
+                    "accuracy": _accuracy(stats["correct"], stats["total"]),
+                })
+            weak_topics = sorted(
+                (t for t in per_topic.values()
+                 if t["incorrect"] + t["unattempted"] > 0),
+                key=lambda t: (-(t["incorrect"] + t["unattempted"]),
+                               t["subject"], t["topic"]),
+            )
+            submitted_at = int(time.time())
+            result = {
+                "success": True,
+                "diagnostic": True,
+                "coinsAwarded": 0,
+                "attemptId": request.attemptId,
+                "alreadySubmitted": False,
+                "total": total,
+                "correct": correct,
+                "incorrect": incorrect,
+                "unattempted": unattempted,
+                "score": score,
+                "maxScore": total * MARKS_CORRECT,
+                "accuracy": _accuracy(correct, total),
+                "subjectBreakdown": breakdown,
+                "weakTopics": weak_topics,
+                "results": results,
+                "submittedAtEpoch": submitted_at,
+            }
+            summary = {
+                "attemptId": request.attemptId,
+                "submittedAtEpoch": submitted_at,
+                "total": total,
+                "correct": correct,
+                "incorrect": incorrect,
+                "unattempted": unattempted,
+                "score": score,
+                "maxScore": total * MARKS_CORRECT,
+                "accuracy": result["accuracy"],
+                "subjectBreakdown": breakdown,
+            }
+
+            user_doc = transaction.get(user_ref)
+            user_data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            history = user_data.get("assessmentHistory")
+            history = history if isinstance(history, list) else []
+            history = [summary] + [
+                h for h in history
+                if isinstance(h, dict)
+                and h.get("attemptId") != request.attemptId
+            ]
+            # Attempt + user summary/history in one transaction: a
+            # repeat/concurrent submit cannot double-record history,
+            # and jeeCoins is deliberately never touched here.
+            transaction.set(
+                attempt_ref,
+                {"status": "submitted",
+                 "submittedAtEpoch": submitted_at,
+                 "result": result},
+                merge=True,
+            )
+            transaction.set(
+                user_ref,
+                {"lastAssessment": summary,
+                 "assessmentHistory": history[:HISTORY_LIMIT]},
+                merge=True,
+            )
+            return result
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("assessment submit failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not submit the assessment. Please try again later.",
+        )
+
+
+@router.get("/assessment/history")
+def assessment_history(
+    current_user: dict = Depends(enforce_read_rate_limit),
+):
+    """Own latest assessment summary + capped history, newest first."""
+    uid = current_user["uid"]
+    try:
+        db = firestore.client()
+        user_doc = db.collection("users").document(uid).get()
+        data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+        history = data.get("assessmentHistory")
+        history = history if isinstance(history, list) else []
+        last = data.get("lastAssessment")
+        return {
+            "success": True,
+            "lastAssessment": last if isinstance(last, dict) else None,
+            "assessmentHistory": [
+                h for h in history if isinstance(h, dict)
+            ][:HISTORY_LIMIT],
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("assessment history failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load assessment history. Please try again later.",
+        )

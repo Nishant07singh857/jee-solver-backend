@@ -1,88 +1,1566 @@
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
-from firebase_admin import firestore
-from typing import Optional
-import google.generativeai as genai
+import logging
 import os
+import random
+import time
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
+from firebase_admin import firestore
+from pydantic import BaseModel, Field, StrictInt, field_validator
+
+from app.core.ai_memory import (
+    build_memory_merge_prompt,
+    fallback_memory,
+    sanitize_memory_output,
+    sanitize_untrusted_text,
+)
+from app.core.auth import get_current_user, require_same_uid
+from app.core.gemini_client import GeminiNotConfigured, generate_text
+from app.core.rate_limit import (
+    enforce_llm_rate_limit,
+    enforce_read_rate_limit,
+    enforce_write_rate_limit,
+)
+from app.services.coin_migration import (
+    MAX_BALANCE,
+    _bounded_int,
+    merged_balance,
+    plan_legacy_coin_migration,
+)
+from app.services.battle_service import (
+    QUESTION_SECONDS,
+    WAITING_TTL_SECONDS,
+    advance_due,
+    pick_battle_questions,
+    score_answer,
+)
+from app.services.mock_bank import bank_by_id, load_bank, public_question
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# --- Server-side coin economy (P1, SEC-14; P2 mock/store/migration) ---
+# The client never decides how many coins it gets. It may only name an
+# allowlisted reason; the amount is defined here on the server and must
+# match the frontend's battle rewards (frontend/pages/battle.js:
+# win=50, tie=25, loss/participation=10). A client-sent ``amount`` is
+# accepted only as a consistency check and is otherwise ignored.
+COIN_REWARDS = {
+    "battle_win": 50,
+    "battle_tie": 25,
+    "battle_loss": 10,
+}
+# Legacy generic reason (older clients / default): the amount must be
+# exactly one of the real battle rewards, never an arbitrary number.
+LEGACY_BATTLE_AMOUNTS = frozenset(COIN_REWARDS.values())
+MAX_STREAK = 36_500
+
+# Store catalog: prices AND availability live ONLY here. The client
+# sends an item_id; any client-sent price/cost is ignored, so a
+# tampered client cannot buy a 5000-coin item for 1 coin.
+#
+# Availability is honest (P2): an item is "available" only when the
+# feature it unlocks actually works and is enforced server-side.
+# - avatar_*: enforced by POST /users/profile/avatar (403 unless
+#   unlocked; the chosen avatar is stored server-side).
+# - premium_rag: mentor context-size enforcement is wired (mentor.py),
+#   but the RAG index is not in the repo/deployment, so premium would
+#   currently change nothing a user can see -> "coming_soon", purchase
+#   refused with 409 and no charge, until the owner deploys the index
+#   and flips status here.
+# - hard_mock: there is no harder question set (the whole bank is 29
+#   questions, see app/services/mock_bank.py), so an "Advanced Mock"
+#   unlock would be selling a label -> "coming_soon", purchase refused
+#   with 409 and no charge. The enforcement gate already exists in
+#   POST /users/mock/start (difficulty="advanced" requires the unlock)
+#   for when a real advanced set lands.
+# Users who unlocked a coming_soon item before P2 keep it in
+# unlocked_items and it will work when the item becomes available;
+# no new sale of an unusable unlock happens.
+STORE_CATALOG = {
+    "avatar_ninja": {
+        "price": 500,
+        "name": "Ninja Avatar",
+        "description": "Unlock the exclusive Ninja profile avatar.",
+        "status": "available",
+        "kind": "avatar",
+    },
+    "avatar_einstein": {
+        "price": 1000,
+        "name": "Einstein Avatar",
+        "description": "Unlock the genius scientist profile avatar.",
+        "status": "available",
+        "kind": "avatar",
+    },
+    "premium_rag": {
+        "price": 2000,
+        "name": "Premium RAG Search",
+        "description": (
+            "Boost your JARVIS Mentor textbook context. Coming soon: "
+            "the textbook search index is not deployed yet."
+        ),
+        "status": "coming_soon",
+        "kind": "feature",
+    },
+    "hard_mock": {
+        "price": 5000,
+        "name": "Advanced Mock Test",
+        "description": (
+            "Unlock the Advanced mock test. Coming soon: the advanced "
+            "question set is not ready yet."
+        ),
+        "status": "coming_soon",
+        "kind": "feature",
+    },
+}
+
+# Mock-test coin rule, server-defined (the old frontend rule in
+# mock-results.js: 50 for attempting + 2 per correct answer). Since P2
+# the score itself is also server-computed (mock/start + mock/submit),
+# and coins are awarded for at most one submitted mock per user per
+# UTC day -- otherwise start+submit-empty could farm the base 50
+# forever. Later same-day attempts are still scored, they just award
+# 0 coins (coinAwardEligible=false in the response).
+MOCK_BASE_COINS = 50
+MOCK_COINS_PER_CORRECT = 2
+MOCK_DURATION_SECONDS = 180 * 60  # the frontend's 180-minute timer
+MOCK_SUBMIT_GRACE_SECONDS = 15 * 60
+MOCK_MARKS_CORRECT = 4
+MOCK_MARKS_INCORRECT = -1
+
+
+def _unlocked_items(data: dict) -> list:
+    unlocked = data.get("unlocked_items")
+    if not isinstance(unlocked, list):
+        return []
+    return [item for item in unlocked if isinstance(item, str)]
+
+
+def has_unlock(data: dict, item_id: str) -> bool:
+    """Server-side unlock check -- the enforcement primitive."""
+    return item_id in _unlocked_items(data)
+
+
+def _migration_updates(data: dict) -> tuple[int, dict]:
+    """(effective balance, pending migration field updates).
+
+    Every coin-touching handler computes the balance through here so a
+    stranded legacy ``stats.jeeCoins`` balance merges on the user's
+    first server call, and folds the returned updates into the same
+    transaction write as its own change (exactly-once, see
+    app/services/coin_migration.py). Handlers that are about to raise
+    must not write the updates first -- a raised transaction aborts.
+    """
+    plan = plan_legacy_coin_migration(data)
+    return merged_balance(data, plan), (plan or {})
+
+
 class UpdateCoins(BaseModel):
-    uid: str
-    amount: int
-    reason: str = "battle"
+    # Optional/back-compat only: the authoritative uid is the verified
+    # token's. A mismatching value is rejected with 403.
+    uid: Optional[str] = Field(default=None, max_length=128)
+    # Consistency check only; the server-defined reward is authoritative.
+    # Bounds are enforced in _resolve_coin_reward (after the uid check,
+    # so a mismatched uid still gets 403, not a validation error).
+    amount: Optional[StrictInt] = None
+    reason: str = Field(default="battle", min_length=1, max_length=32)
+    # Required in the handler (after uid/amount checks, so those keep
+    # their 403/400 precedence): one finished battle awards coins once.
+    battleId: Optional[str] = Field(
+        default=None, min_length=1, max_length=128, pattern=r"^[^/]+$"
+    )
+
+
+class StorePurchase(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+    item_id: str = Field(..., min_length=1, max_length=64)
+
+
+class AvatarSelect(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+    # null / "default" clears the selection back to the default avatar.
+    avatar_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class SessionSync(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+
+
+class MockStart(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+    difficulty: str = Field(
+        default="standard", pattern=r"^(standard|advanced)$"
+    )
+
+
+class MockAnswer(BaseModel):
+    questionId: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    # Index into the options list exactly as mock/start returned it;
+    # null (or omitting the question) means unattempted.
+    selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
+
+
+class MockSubmit(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+    attemptId: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    answers: List[MockAnswer] = Field(default_factory=list, max_length=200)
+
 
 class UpdateMemory(BaseModel):
-    uid: str
-    topic: str
-    context: str = ""
+    uid: Optional[str] = Field(default=None, max_length=128)
+    topic: str = Field(..., min_length=1, max_length=200)
+    context: str = Field(default="", max_length=2000)
 
-class LeaderboardQuery(BaseModel):
-    limit: int = 20
+    @field_validator("topic")
+    @classmethod
+    def _topic_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("topic must not be blank")
+        return value
 
-@router.post("/update-coins")
-async def update_coins(request: UpdateCoins):
-    """Add or subtract JEE Coins for a user."""
+
+def _run_transaction(db, work):
+    """Run ``work(transaction)`` in a Firestore transaction.
+
+    Coin balance + idempotency record are read and written atomically,
+    so concurrent/duplicate requests cannot double-award or overspend.
+    """
+
+    @firestore.transactional
+    def _wrapped(transaction):
+        return work(transaction)
+
+    return _wrapped(db.transaction())
+
+
+def _award_ref(db, uid: str, kind: str, ref_id: str):
+    # coinAwards docs are server-only: firestore.rules default-denies
+    # this collection for clients (Admin SDK bypasses rules).
+    return db.collection("coinAwards").document(f"{uid}_{kind}_{ref_id}")
+
+
+def _resolve_coin_reward(request: UpdateCoins) -> int:
+    """Return the server-defined award for an allowlisted reason."""
+    if request.amount is not None and not (
+        0 <= request.amount <= max(COIN_REWARDS.values())
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Amount is outside the server-defined reward range.",
+        )
+    if request.reason in COIN_REWARDS:
+        server_amount = COIN_REWARDS[request.reason]
+        if request.amount is not None and request.amount != server_amount:
+            raise HTTPException(
+                status_code=400,
+                detail="Amount does not match the server-defined reward for this reason.",
+            )
+        return server_amount
+    if request.reason == "battle":
+        if request.amount not in LEGACY_BATTLE_AMOUNTS:
+            raise HTTPException(
+                status_code=400,
+                detail="Amount must be one of the server-defined battle rewards.",
+            )
+        return request.amount
+    raise HTTPException(status_code=400, detail="Unknown coin reward reason.")
+
+
+@router.post("/session/sync")
+def session_sync(
+    request: Optional[SessionSync] = None,
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    """Call once after login: merge stranded legacy coins, return state.
+
+    This is the migration trigger for the P1 ``stats.jeeCoins`` flag:
+    the first sync (or any coin-touching call) merges the legacy
+    balance into top-level ``jeeCoins`` exactly once. Response is the
+    server's view of the economy state the frontend should render:
+    balance, unlocks, selected avatar, streak, battle wins.
+    """
+    uid = require_same_uid(current_user, request.uid if request else None)
     try:
         db = firestore.client()
-        user_ref = db.collection("users").document(request.uid)
-        user_doc = user_ref.get()
+        user_ref = db.collection("users").document(uid)
 
-        if user_doc.exists:
-            data = user_doc.to_dict()
-            current = data.get("jeeCoins", 0)
-            new_total = max(0, current + request.amount)
-            user_ref.update({"jeeCoins": new_total})
+        def work(transaction):
+            user_doc = transaction.get(user_ref)
+            if not user_doc.exists:
+                # Brand-new account: do not create a partial doc here;
+                # signup owns profile creation.
+                return {
+                    "success": True,
+                    "exists": False,
+                    "jeeCoins": 0,
+                    "unlocked_items": [],
+                    "selectedAvatar": None,
+                    "streak": 0,
+                    "battleWins": 0,
+                    "legacyCoinsMerged": 0,
+                }
+            data = user_doc.to_dict() or {}
+            balance, migration = _migration_updates(data)
+            if migration:
+                transaction.set(user_ref, migration, merge=True)
+            return {
+                "success": True,
+                "exists": True,
+                "jeeCoins": balance,
+                "unlocked_items": _unlocked_items(data),
+                "selectedAvatar": data.get("selectedAvatar"),
+                "streak": _bounded_int(data.get("streak", 0), maximum=MAX_STREAK),
+                "battleWins": _bounded_int(data.get("battleWins", 0)),
+                "legacyCoinsMerged": migration.get("legacyCoinsMergedAmount", 0),
+            }
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("session sync failed")
+        raise HTTPException(status_code=500, detail="Could not sync your account. Please try again later.")
+
+
+@router.post("/update-coins")
+def update_coins(request: UpdateCoins, current_user: dict = Depends(get_current_user)):
+    """Award server-defined battle coins, once per finished battle.
+
+    The battle document is verified server-side (participant + finished
+    + scores), the win/tie/loss outcome is derived from the stored
+    scores (not the client's claim), and a coinAwards idempotency doc
+    is written in the same transaction as the balance (and battleWins
+    on a win) -- so refreshing/repeating the call cannot farm coins,
+    and a fabricated battleId awards nothing.
+    """
+    uid = require_same_uid(current_user, request.uid)
+    claimed_award = _resolve_coin_reward(request)
+    if not request.battleId:
+        raise HTTPException(
+            status_code=400,
+            detail="battleId is required so a battle can award coins only once.",
+        )
+    try:
+        db = firestore.client()
+        user_ref = db.collection("users").document(uid)
+        battle_ref = db.collection("battles").document(request.battleId)
+        award_ref = _award_ref(db, uid, "battle", request.battleId)
+
+        def work(transaction):
+            award_doc = transaction.get(award_ref)
+            user_doc = transaction.get(user_ref)
+            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            current, migration = _migration_updates(data)
+            if award_doc.exists:
+                if migration:
+                    transaction.set(user_ref, migration, merge=True)
+                return {
+                    "success": True,
+                    "alreadyClaimed": True,
+                    "newBalance": current,
+                    "amountAwarded": 0,
+                    "reason": request.reason,
+                    "battleId": request.battleId,
+                }
+
+            battle_doc = transaction.get(battle_ref)
+            if not battle_doc.exists:
+                raise HTTPException(status_code=404, detail="Battle not found.")
+            battle = battle_doc.to_dict() or {}
+            players = [battle.get("player1"), battle.get("player2")]
+            me = next(
+                (pl for pl in players if isinstance(pl, dict) and pl.get("uid") == uid),
+                None,
+            )
+            opponent = next(
+                (pl for pl in players if isinstance(pl, dict) and pl.get("uid") != uid),
+                None,
+            )
+            if me is None or opponent is None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Forbidden: you were not a participant in this battle.",
+                )
+            if battle.get("status") != "finished":
+                raise HTTPException(
+                    status_code=400, detail="Battle is not finished yet."
+                )
+            if battle.get("serverScored") is not True:
+                # P3: only server-scored battles award coins. A legacy
+                # client-written battle doc (scores asserted by the
+                # client) must never convert into coins, even if it
+                # predates the rules change that makes battles
+                # server-write-only.
+                raise HTTPException(
+                    status_code=400,
+                    detail="This battle was not server-scored, so it awards no coins.",
+                )
+            my_score = me.get("score")
+            op_score = opponent.get("score")
+            if (
+                isinstance(my_score, bool)
+                or isinstance(op_score, bool)
+                or not isinstance(my_score, (int, float))
+                or not isinstance(op_score, (int, float))
+            ):
+                raise HTTPException(
+                    status_code=400, detail="Battle scores are invalid."
+                )
+            if my_score > op_score:
+                outcome = "battle_win"
+            elif my_score == op_score:
+                outcome = "battle_tie"
+            else:
+                outcome = "battle_loss"
+            award = COIN_REWARDS[outcome]
+            if request.reason in COIN_REWARDS and request.reason != outcome:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Reason does not match the recorded battle result.",
+                )
+            if claimed_award != award:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Amount does not match the recorded battle result.",
+                )
+
+            new_total = min(MAX_BALANCE, current + award)
+            updates = {**migration, "jeeCoins": new_total}
+            if outcome == "battle_win":
+                # Server-side now: rules forbid client battleWins writes.
+                updates["battleWins"] = _bounded_int(data.get("battleWins", 0)) + 1
+            transaction.set(user_ref, updates, merge=True)
+            transaction.set(
+                award_ref,
+                {
+                    "uid": uid,
+                    "kind": "battle",
+                    "refId": request.battleId,
+                    "reason": outcome,
+                    "coins": award,
+                },
+            )
+            return {
+                "success": True,
+                "alreadyClaimed": False,
+                "newBalance": new_total,
+                "amountAwarded": award,
+                "reason": outcome,
+                "battleId": request.battleId,
+            }
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("update-coins failed")
+        raise HTTPException(status_code=500, detail="Could not update coins. Please try again later.")
+
+
+# --- Server-scored 1v1 battle (P3) -------------------------------------
+# The client never writes the battle document, never sees the answer
+# key, and never decides scores/winner/coins:
+#   POST /users/battle/matchmake        join a real waiting player or
+#                                       open a waiting room (no bot,
+#                                       no rating -- neither exists)
+#   GET  /users/battle/{id}             participant-only public state
+#   POST /users/battle/{id}/answer      lock one answer; server scores
+#   POST /users/battle/{id}/advance     move on when due (both answered
+#                                       + reveal, or deadline passed);
+#                                       finishing awards coins once
+#   POST /users/battle/{id}/leave       cancel a waiting room, or
+#                                       forfeit a playing battle
+# Public state lives in battles/{id} (client-readable by participants
+# for realtime sync, client-write denied by rules); correct indexes
+# and locked answers live in battlePrivate/{id} (server-only).
+# Pure rules: app/services/battle_service.py.
+
+class BattleMatchmake(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+
+
+class BattleAnswer(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+    questionIndex: StrictInt = Field(..., ge=0, le=20)
+    # Index into the options exactly as the battle doc lists them;
+    # null is an explicit pass (0 points, answer locked).
+    selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
+
+
+class BattleAction(BaseModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+
+
+def _battle_state(battle_id: str, battle: dict) -> dict:
+    """Client-safe battle view (the doc itself holds no answer key)."""
+    return {
+        "success": True,
+        "battleId": battle_id,
+        "serverNowEpoch": time.time(),
+        **battle,
+    }
+
+
+def _participant_key(battle: dict, uid: str) -> Optional[str]:
+    for key in ("player1", "player2"):
+        player = battle.get(key)
+        if isinstance(player, dict) and player.get("uid") == uid:
+            return key
+    return None
+
+
+def _battle_display_name(db, current_user: dict, uid: str) -> str:
+    """Name from the server record / verified token, never the client."""
+    try:
+        doc = db.collection("users").document(uid).get()
+        data = (doc.to_dict() or {}) if doc.exists else {}
+        name = data.get("displayName")
+        if isinstance(name, str) and name.strip():
+            return name.strip()[:100]
+    except Exception:
+        logger.exception("battle display name lookup failed")
+    name = current_user.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()[:100]
+    email = current_user.get("email")
+    if isinstance(email, str) and "@" in email:
+        return email.split("@")[0][:100]
+    return "Player"
+
+
+def _finish_battle(transaction, db, battle_id, battle, winner_uid, reason, now):
+    """Mark finished + award P1 coins/battleWins exactly once.
+
+    Caller must already have read the battle, both user docs and both
+    coinAwards docs inside this transaction (Firestore reads precede
+    writes); they are passed via ``battle['_txn']`` scratch that this
+    function removes before the battle doc is written. Coins:
+    win 50 / tie 25 / loss 10 (COIN_REWARDS); a forfeit makes the
+    remaining player the winner regardless of the score so far.
+    """
+    scratch = battle.pop("_txn")
+    battle["status"] = "finished"
+    battle["finishedAtEpoch"] = now
+    battle["winnerUid"] = winner_uid
+    battle["finishReason"] = reason
+    coins = {}
+    for key in ("player1", "player2"):
+        player = battle.get(key)
+        if not isinstance(player, dict):
+            continue
+        player_uid = player["uid"]
+        if winner_uid is None:
+            outcome = "battle_tie"
+        elif player_uid == winner_uid:
+            outcome = "battle_win"
         else:
-            new_total = max(0, request.amount)
-            user_ref.set({"jeeCoins": new_total}, merge=True)
+            outcome = "battle_loss"
+        award = COIN_REWARDS[outcome]
+        user_data, award_exists = scratch[player_uid]
+        if award_exists:
+            coins[player_uid] = 0
+            continue
+        current, migration = _migration_updates(user_data)
+        updates = {
+            **migration,
+            "jeeCoins": min(MAX_BALANCE, current + award),
+        }
+        if outcome == "battle_win":
+            updates["battleWins"] = _bounded_int(user_data.get("battleWins", 0)) + 1
+        transaction.set(
+            db.collection("users").document(player_uid), updates, merge=True
+        )
+        transaction.set(
+            _award_ref(db, player_uid, "battle", battle_id),
+            {
+                "uid": player_uid,
+                "kind": "battle",
+                "refId": battle_id,
+                "reason": outcome,
+                "coins": award,
+            },
+        )
+        coins[player_uid] = award
+    battle["coinsAwarded"] = coins
+    transaction.set(db.collection("battles").document(battle_id), battle)
+    return battle
 
-        return {"success": True, "newBalance": new_total, "reason": request.reason}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+
+def _read_finish_scratch(transaction, db, battle_id, battle):
+    """Read both players' user + coinAward docs (pre-write reads)."""
+    scratch = {}
+    for key in ("player1", "player2"):
+        player = battle.get(key)
+        if not isinstance(player, dict):
+            continue
+        player_uid = player["uid"]
+        user_doc = transaction.get(db.collection("users").document(player_uid))
+        award_doc = transaction.get(_award_ref(db, player_uid, "battle", battle_id))
+        scratch[player_uid] = (
+            (user_doc.to_dict() or {}) if user_doc.exists else {},
+            award_doc.exists,
+        )
+    battle["_txn"] = scratch
+
+
+def _advance_battle(db, battle_id: str, uid: str) -> dict:
+    """Advance if due (deadline / both answered + reveal); else no-op.
+
+    Idempotent: concurrent or repeated calls after the move see the
+    new question (not due) or the finished battle and change nothing,
+    so coins can only be awarded by the single finishing transition.
+    Unanswered players time out for 0 on the deadline.
+    """
+    battle_ref = db.collection("battles").document(battle_id)
+    private_ref = db.collection("battlePrivate").document(battle_id)
+
+    def work(transaction):
+        battle_doc = transaction.get(battle_ref)
+        if not battle_doc.exists:
+            raise HTTPException(status_code=404, detail="Battle not found.")
+        battle = battle_doc.to_dict() or {}
+        if _participant_key(battle, uid) is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: you are not a participant in this battle.",
+            )
+        now = time.time()
+        if not advance_due(battle, now):
+            return battle
+        private_doc = transaction.get(private_ref)
+        private = (private_doc.to_dict() or {}) if private_doc.exists else {}
+        _read_finish_scratch(transaction, db, battle_id, battle)
+
+        index = battle["currentQuestionIndex"]
+        answers = private.setdefault("answers", {})
+        for key in ("player1", "player2"):
+            player = battle[key]
+            if not player.get("answered"):
+                answers.setdefault(player["uid"], {})[str(index)] = {
+                    "selectedIndex": None,
+                    "points": 0,
+                    "timedOut": True,
+                    "answeredAtEpoch": now,
+                }
+                player["answered"] = True
+        transaction.set(private_ref, private)
+
+        if index >= len(battle["questions"]) - 1:
+            score1 = battle["player1"]["score"]
+            score2 = battle["player2"]["score"]
+            winner = None
+            if score1 > score2:
+                winner = battle["player1"]["uid"]
+            elif score2 > score1:
+                winner = battle["player2"]["uid"]
+            return _finish_battle(
+                transaction, db, battle_id, battle, winner, "score", now
+            )
+        battle.pop("_txn", None)
+        battle["currentQuestionIndex"] = index + 1
+        battle["player1"]["answered"] = False
+        battle["player2"]["answered"] = False
+        battle["questionStartedAtEpoch"] = now
+        battle["questionDeadlineEpoch"] = now + QUESTION_SECONDS
+        battle["bothAnsweredAtEpoch"] = None
+        battle["revealedCorrectIndex"] = None
+        transaction.set(battle_ref, battle)
+        return battle
+
+    return _run_transaction(db, work)
+
+
+@router.post("/battle/matchmake")
+def battle_matchmake(
+    request: Optional[BattleMatchmake] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Join the oldest fresh waiting room, or open one. No bot/rating.
+
+    Re-calling while your own room is still waiting returns that room
+    (refresh-safe); an expired own room is cancelled and re-queued.
+    Joining is a transaction re-check, so two players racing for the
+    same room cannot both become player2.
+    """
+    request = request or BattleMatchmake()
+    uid = require_same_uid(current_user, request.uid)
+    try:
+        db = firestore.client()
+        now = time.time()
+        name = _battle_display_name(db, current_user, uid)
+        waiting = [
+            (snap.id, snap.to_dict() or {})
+            for snap in db.collection("battles")
+            .where("status", "==", "waiting")
+            .stream()
+        ]
+        waiting.sort(key=lambda item: item[1].get("createdAtEpoch") or 0)
+
+        for battle_id, battle in waiting:
+            created = battle.get("createdAtEpoch") or 0
+            fresh = now - created < WAITING_TTL_SECONDS
+            creator = (battle.get("player1") or {}).get("uid")
+            if creator == uid:
+                if fresh:
+                    return _battle_state(battle_id, battle)
+                # Expired own room: cancel it, then fall through and
+                # open a fresh one below.
+                def cancel(transaction, ref=db.collection("battles").document(battle_id)):
+                    doc = transaction.get(ref)
+                    data = (doc.to_dict() or {}) if doc.exists else {}
+                    if data.get("status") == "waiting":
+                        data["status"] = "cancelled"
+                        transaction.set(ref, data)
+
+                _run_transaction(db, cancel)
+                continue
+            if not fresh or battle.get("player2") is not None:
+                continue
+
+            def join(transaction, ref=db.collection("battles").document(battle_id)):
+                doc = transaction.get(ref)
+                if not doc.exists:
+                    return None
+                data = doc.to_dict() or {}
+                if (
+                    data.get("status") != "waiting"
+                    or data.get("player2") is not None
+                    or (data.get("player1") or {}).get("uid") == uid
+                    or time.time() - (data.get("createdAtEpoch") or 0)
+                    >= WAITING_TTL_SECONDS
+                ):
+                    return None
+                started = time.time()
+                data["player2"] = {
+                    "uid": uid, "name": name, "score": 0, "answered": False,
+                }
+                data["status"] = "playing"
+                data["questionStartedAtEpoch"] = started
+                data["questionDeadlineEpoch"] = started + QUESTION_SECONDS
+                transaction.set(ref, data)
+                return data
+
+            joined = _run_transaction(db, join)
+            if joined is not None:
+                return _battle_state(battle_id, joined)
+
+        public_questions, private_questions = pick_battle_questions(load_bank())
+        battle_id = uuid.uuid4().hex
+        battle = {
+            "serverScored": True,
+            "status": "waiting",
+            "player1": {"uid": uid, "name": name, "score": 0, "answered": False},
+            "player2": None,
+            "questions": public_questions,
+            "currentQuestionIndex": 0,
+            "questionStartedAtEpoch": None,
+            "questionDeadlineEpoch": None,
+            "bothAnsweredAtEpoch": None,
+            "revealedCorrectIndex": None,
+            "winnerUid": None,
+            "coinsAwarded": None,
+            "createdAtEpoch": now,
+            "waitingExpiresAtEpoch": now + WAITING_TTL_SECONDS,
+        }
+        # Private record first: a public battle must never exist
+        # without its server-side answer key.
+        db.collection("battlePrivate").document(battle_id).set(
+            {"questions": private_questions, "answers": {}}
+        )
+        db.collection("battles").document(battle_id).set(battle)
+        return _battle_state(battle_id, battle)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("battle matchmake failed")
+        raise HTTPException(status_code=500, detail="Could not find a battle. Please try again later.")
+
+
+@router.get("/battle/{battle_id}")
+def battle_state(battle_id: str, current_user: dict = Depends(get_current_user)):
+    """Participant-only public state; lazily advances a due battle."""
+    uid = current_user["uid"]
+    if "/" in battle_id or len(battle_id) > 128:
+        raise HTTPException(status_code=404, detail="Battle not found.")
+    try:
+        db = firestore.client()
+        doc = db.collection("battles").document(battle_id).get()
+        if not doc.exists:
+            raise HTTPException(status_code=404, detail="Battle not found.")
+        battle = doc.to_dict() or {}
+        if _participant_key(battle, uid) is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: you are not a participant in this battle.",
+            )
+        if advance_due(battle, time.time()):
+            battle = _advance_battle(db, battle_id, uid)
+        return _battle_state(battle_id, battle)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("battle state failed")
+        raise HTTPException(status_code=500, detail="Could not load the battle. Please try again later.")
+
+
+@router.post("/battle/{battle_id}/answer")
+def battle_answer(
+    battle_id: str,
+    request: BattleAnswer,
+    current_user: dict = Depends(get_current_user),
+):
+    """Lock and score one answer server-side.
+
+    Only the caller's own score can change, exactly once per question:
+    resubmitting the same answer is an idempotent no-op, changing it
+    is 409, a stale question index is 409, and submitting after the
+    server deadline is 410 (the battle is advanced first, so a late
+    answer can never score). The correct index is revealed only once
+    both players have locked their answers.
+    """
+    uid = require_same_uid(current_user, request.uid)
+    if "/" in battle_id or len(battle_id) > 128:
+        raise HTTPException(status_code=404, detail="Battle not found.")
+    try:
+        db = firestore.client()
+        battle_ref = db.collection("battles").document(battle_id)
+        private_ref = db.collection("battlePrivate").document(battle_id)
+
+        # Late submission: progress the battle (timeout = 0), then
+        # reject. Checked again inside the transaction for races.
+        existing = battle_ref.get()
+        if existing.exists:
+            snapshot = existing.to_dict() or {}
+            deadline = snapshot.get("questionDeadlineEpoch")
+            if (
+                snapshot.get("status") == "playing"
+                and snapshot.get("currentQuestionIndex") == request.questionIndex
+                and _participant_key(snapshot, uid) is not None
+                and isinstance(deadline, (int, float))
+                and time.time() > deadline
+                and not (snapshot[_participant_key(snapshot, uid)] or {}).get("answered")
+            ):
+                _advance_battle(db, battle_id, uid)
+                raise HTTPException(
+                    status_code=410,
+                    detail="Time is up for this question. The answer was not counted.",
+                )
+
+        def work(transaction):
+            battle_doc = transaction.get(battle_ref)
+            if not battle_doc.exists:
+                raise HTTPException(status_code=404, detail="Battle not found.")
+            battle = battle_doc.to_dict() or {}
+            key = _participant_key(battle, uid)
+            if key is None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Forbidden: you are not a participant in this battle.",
+                )
+            if battle.get("status") != "playing":
+                raise HTTPException(status_code=409, detail="This battle is not in play.")
+            if request.questionIndex != battle.get("currentQuestionIndex"):
+                raise HTTPException(
+                    status_code=409, detail="That question is no longer open."
+                )
+            private_doc = transaction.get(private_ref)
+            private = (private_doc.to_dict() or {}) if private_doc.exists else {}
+            answers = private.setdefault("answers", {})
+            mine = answers.setdefault(uid, {})
+            index_key = str(request.questionIndex)
+            if index_key in mine:
+                locked = mine[index_key]
+                if locked.get("selectedIndex") != request.selectedIndex:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Your answer for this question is already locked.",
+                    )
+                both = bool(
+                    battle["player1"].get("answered")
+                    and battle["player2"].get("answered")
+                )
+                return {
+                    "success": True,
+                    "alreadyAnswered": True,
+                    "points": locked.get("points", 0),
+                    "bothAnswered": both,
+                    "correctIndex": battle.get("revealedCorrectIndex") if both else None,
+                    "battle": _battle_state(battle_id, battle),
+                }
+            now = time.time()
+            deadline = battle.get("questionDeadlineEpoch")
+            if isinstance(deadline, (int, float)) and now > deadline:
+                raise HTTPException(
+                    status_code=410,
+                    detail="Time is up for this question. The answer was not counted.",
+                )
+            question = battle["questions"][request.questionIndex]
+            if request.selectedIndex is not None and request.selectedIndex >= len(
+                question["options"]
+            ):
+                raise HTTPException(status_code=400, detail="Invalid option.")
+            correct_index = private["questions"][request.questionIndex]["correctIndex"]
+            is_correct = request.selectedIndex == correct_index
+            points = (
+                0
+                if request.selectedIndex is None
+                else score_answer(
+                    is_correct=is_correct, seconds_remaining=deadline - now
+                )
+            )
+            mine[index_key] = {
+                "selectedIndex": request.selectedIndex,
+                "points": points,
+                "timedOut": False,
+                "answeredAtEpoch": now,
+            }
+            battle[key]["score"] = battle[key].get("score", 0) + points
+            battle[key]["answered"] = True
+            both = bool(
+                battle["player1"].get("answered")
+                and battle["player2"].get("answered")
+            )
+            if both:
+                battle["bothAnsweredAtEpoch"] = now
+                battle["revealedCorrectIndex"] = correct_index
+            transaction.set(private_ref, private)
+            transaction.set(battle_ref, battle)
+            return {
+                "success": True,
+                "alreadyAnswered": False,
+                "points": points,
+                "isCorrect": is_correct if request.selectedIndex is not None else None,
+                "bothAnswered": both,
+                "correctIndex": correct_index if both else None,
+                "battle": _battle_state(battle_id, battle),
+            }
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("battle answer failed")
+        raise HTTPException(status_code=500, detail="Could not record your answer. Please try again later.")
+
+
+@router.post("/battle/{battle_id}/advance")
+def battle_advance(
+    battle_id: str,
+    request: Optional[BattleAction] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Move to the next question / finish, if due. Idempotent."""
+    request = request or BattleAction()
+    uid = require_same_uid(current_user, request.uid)
+    if "/" in battle_id or len(battle_id) > 128:
+        raise HTTPException(status_code=404, detail="Battle not found.")
+    try:
+        db = firestore.client()
+        return _battle_state(battle_id, _advance_battle(db, battle_id, uid))
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("battle advance failed")
+        raise HTTPException(status_code=500, detail="Could not update the battle. Please try again later.")
+
+
+@router.post("/battle/{battle_id}/leave")
+def battle_leave(
+    battle_id: str,
+    request: Optional[BattleAction] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Cancel your waiting room, or forfeit a playing battle.
+
+    Forfeiting finishes the battle with the opponent as winner (50
+    coins + battleWins; the leaver gets the 10-coin loss award),
+    exactly once. Leaving a finished/cancelled battle is a no-op.
+    """
+    request = request or BattleAction()
+    uid = require_same_uid(current_user, request.uid)
+    if "/" in battle_id or len(battle_id) > 128:
+        raise HTTPException(status_code=404, detail="Battle not found.")
+    try:
+        db = firestore.client()
+        battle_ref = db.collection("battles").document(battle_id)
+
+        def work(transaction):
+            battle_doc = transaction.get(battle_ref)
+            if not battle_doc.exists:
+                raise HTTPException(status_code=404, detail="Battle not found.")
+            battle = battle_doc.to_dict() or {}
+            key = _participant_key(battle, uid)
+            if key is None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Forbidden: you are not a participant in this battle.",
+                )
+            now = time.time()
+            if battle.get("status") == "waiting":
+                battle["status"] = "cancelled"
+                battle["finishedAtEpoch"] = now
+                transaction.set(battle_ref, battle)
+                return battle
+            if battle.get("status") != "playing":
+                return battle
+            _read_finish_scratch(transaction, db, battle_id, battle)
+            opponent_key = "player2" if key == "player1" else "player1"
+            battle["forfeitedByUid"] = uid
+            return _finish_battle(
+                transaction, db, battle_id, battle,
+                battle[opponent_key]["uid"], "forfeit", now,
+            )
+
+        return _battle_state(battle_id, _run_transaction(db, work))
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("battle leave failed")
+        raise HTTPException(status_code=500, detail="Could not leave the battle. Please try again later.")
+
+
+@router.get("/store/catalog")
+def store_catalog(current_user: dict = Depends(enforce_read_rate_limit)):
+    """Server catalog + this user's unlock state (render from this).
+
+    The frontend must not hardcode prices/availability: ``status`` is
+    "available" or "coming_soon", ``unlocked`` is the server record.
+    Also a migration trigger (legacy coins merge here too), so the
+    balance shown is the spendable one.
+    """
+    uid = current_user["uid"]
+    try:
+        db = firestore.client()
+        user_ref = db.collection("users").document(uid)
+
+        def work(transaction):
+            user_doc = transaction.get(user_ref)
+            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            balance, migration = _migration_updates(data)
+            if migration and user_doc.exists:
+                transaction.set(user_ref, migration, merge=True)
+            unlocked = _unlocked_items(data)
+            return {
+                "success": True,
+                "jeeCoins": balance,
+                "unlocked_items": unlocked,
+                "selectedAvatar": data.get("selectedAvatar"),
+                "items": [
+                    {
+                        "item_id": item_id,
+                        "name": item["name"],
+                        "description": item["description"],
+                        "price": item["price"],
+                        "status": item["status"],
+                        "kind": item["kind"],
+                        "unlocked": item_id in unlocked,
+                    }
+                    for item_id, item in STORE_CATALOG.items()
+                ],
+            }
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("store catalog failed")
+        raise HTTPException(status_code=500, detail="Could not load the store. Please try again later.")
+
+
+@router.post("/store/purchase")
+def store_purchase(request: StorePurchase, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Buy a store item with server-side price, balance check and unlock.
+
+    Price/availability come only from STORE_CATALOG; buying an
+    already-unlocked item charges nothing; a coming_soon item is
+    refused (409) and never charged -- we do not sell unlocks whose
+    feature does not work yet.
+    """
+    uid = require_same_uid(current_user, request.uid)
+    item = STORE_CATALOG.get(request.item_id)
+    if item is None:
+        raise HTTPException(status_code=400, detail="Unknown store item.")
+    price = item["price"]
+    try:
+        db = firestore.client()
+        user_ref = db.collection("users").document(uid)
+
+        def work(transaction):
+            user_doc = transaction.get(user_ref)
+            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            current, migration = _migration_updates(data)
+            unlocked = _unlocked_items(data)
+            if request.item_id in unlocked:
+                if migration:
+                    transaction.set(user_ref, migration, merge=True)
+                return {
+                    "success": True,
+                    "alreadyUnlocked": True,
+                    "item_id": request.item_id,
+                    "price": price,
+                    "status": item["status"],
+                    "newBalance": current,
+                    "unlocked_items": unlocked,
+                }
+            if item["status"] != "available":
+                raise HTTPException(
+                    status_code=409,
+                    detail="This item is coming soon and cannot be purchased yet.",
+                )
+            if current < price:
+                raise HTTPException(
+                    status_code=400, detail="Not enough JEE Coins for this item."
+                )
+            new_total = current - price
+            new_unlocked = unlocked + [request.item_id]
+            transaction.set(
+                user_ref,
+                {**migration, "jeeCoins": new_total,
+                 "unlocked_items": new_unlocked},
+                merge=True,
+            )
+            return {
+                "success": True,
+                "alreadyUnlocked": False,
+                "item_id": request.item_id,
+                "price": price,
+                "status": item["status"],
+                "newBalance": new_total,
+                "unlocked_items": new_unlocked,
+            }
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("store purchase failed")
+        raise HTTPException(status_code=500, detail="Could not complete the purchase. Please try again later.")
+
+
+@router.post("/profile/avatar")
+def select_avatar(request: AvatarSelect, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Set the profile avatar -- the avatar unlock enforcement point.
+
+    Only an avatar the user actually unlocked (server record) can be
+    selected; anything else is 403. ``avatar_id: null`` (or "default")
+    clears back to the default avatar. The choice is stored
+    server-side as ``selectedAvatar`` (client writes are blocked by
+    firestore.rules), so a tampered client cannot wear an avatar it
+    never bought.
+    """
+    uid = require_same_uid(current_user, request.uid)
+    avatar_id = request.avatar_id
+    if avatar_id in (None, "", "default"):
+        avatar_id = None
+    elif avatar_id not in STORE_CATALOG or STORE_CATALOG[avatar_id]["kind"] != "avatar":
+        raise HTTPException(status_code=400, detail="Unknown avatar.")
+    try:
+        db = firestore.client()
+        user_ref = db.collection("users").document(uid)
+
+        def work(transaction):
+            user_doc = transaction.get(user_ref)
+            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            if avatar_id is not None and not has_unlock(data, avatar_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail="This avatar is locked. Unlock it in the store first.",
+                )
+            _balance, migration = _migration_updates(data)
+            transaction.set(
+                user_ref,
+                {**migration, "selectedAvatar": avatar_id},
+                merge=True,
+            )
+            return {
+                "success": True,
+                "selectedAvatar": avatar_id,
+                "unlocked_items": _unlocked_items(data),
+            }
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("avatar select failed")
+        raise HTTPException(status_code=500, detail="Could not update your avatar. Please try again later.")
+
+
+# --- Server-scored mock test (P2) --------------------------------------
+# Flow: POST /users/mock/start -> server picks the questions, shuffles
+# question + option order, stores the attempt (mockAttempts/{id},
+# server-only collection) and returns questions WITHOUT the answer
+# key. POST /users/mock/submit -> server scores (+4/-1/0), awards
+# 50 + 2*correct once per attempt and at most once per UTC day, and
+# only then reveals correct answers/explanations. The old
+# client-asserted /users/mock-claim is retired (410, no coins).
+
+@router.post("/mock/start")
+def mock_start(
+    request: Optional[MockStart] = None,
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    """Start a server-scored mock attempt; returns questions, no key.
+
+    The bank is the whole existing question set (29 questions at P2:
+    Physics 13 / Chemistry 8 / Maths 8) -- ``total`` says so plainly;
+    it is not a 75-question NTA paper until the bank actually grows.
+    ``difficulty="advanced"`` is the hard_mock enforcement gate: 409
+    while that item is coming_soon, 403 without the unlock once it is
+    available.
+    """
+    request = request or MockStart()
+    uid = require_same_uid(current_user, request.uid)
+    try:
+        db = firestore.client()
+        if request.difficulty == "advanced":
+            item = STORE_CATALOG["hard_mock"]
+            if item["status"] != "available":
+                raise HTTPException(
+                    status_code=409,
+                    detail="The Advanced mock test is coming soon.",
+                )
+            user_doc = db.collection("users").document(uid).get()
+            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            if not has_unlock(data, "hard_mock"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="The Advanced mock test is locked. Unlock it in the store first.",
+                )
+
+        bank = list(load_bank())
+        rng = random.SystemRandom()
+        rng.shuffle(bank)
+        attempt_id = uuid.uuid4().hex
+        now = int(time.time())
+        expires_at = now + MOCK_DURATION_SECONDS + MOCK_SUBMIT_GRACE_SECONDS
+        question_ids = []
+        option_orders = {}
+        questions = []
+        for question in bank:
+            order = list(range(len(question["options"])))
+            rng.shuffle(order)
+            question_ids.append(question["id"])
+            option_orders[question["id"]] = order
+            questions.append(
+                public_question(
+                    question,
+                    [question["options"][i] for i in order],
+                )
+            )
+        db.collection("mockAttempts").document(attempt_id).set({
+            "uid": uid,
+            "difficulty": request.difficulty,
+            "status": "in_progress",
+            "questionIds": question_ids,
+            "optionOrders": option_orders,
+            "createdAtEpoch": now,
+            "expiresAtEpoch": expires_at,
+        })
+        return {
+            "success": True,
+            "attemptId": attempt_id,
+            "difficulty": request.difficulty,
+            "total": len(questions),
+            "maxScore": len(questions) * MOCK_MARKS_CORRECT,
+            "durationSeconds": MOCK_DURATION_SECONDS,
+            "startedAtEpoch": now,
+            "expiresAtEpoch": expires_at,
+            "questions": questions,
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("mock start failed")
+        raise HTTPException(status_code=500, detail="Could not start the mock test. Please try again later.")
+
+
+@router.post("/mock/submit")
+def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Score a mock attempt server-side and award coins once.
+
+    Answers are indexes into the option order mock/start returned.
+    Scoring: +4 correct, -1 incorrect, 0 unattempted. Coins:
+    50 + 2*correct, once per attempt (repeat submit returns the
+    stored result with alreadySubmitted=true and awards 0) and for at
+    most one attempt per user per UTC day (later attempts score
+    normally with coinAwardEligible=false, amountAwarded=0). No
+    percentile is returned: there is no cohort data to compute one
+    from, and inventing one was the old lie.
+    """
+    uid = require_same_uid(current_user, request.uid)
+    answers = {}
+    for answer in request.answers:
+        if answer.questionId in answers:
+            raise HTTPException(
+                status_code=400,
+                detail="Duplicate answer for the same question.",
+            )
+        answers[answer.questionId] = answer.selectedIndex
+    try:
+        db = firestore.client()
+        user_ref = db.collection("users").document(uid)
+        attempt_ref = db.collection("mockAttempts").document(request.attemptId)
+        bank = bank_by_id()
+        today_utc = datetime.now(timezone.utc).date().isoformat()
+
+        def work(transaction):
+            attempt_doc = transaction.get(attempt_ref)
+            attempt = (attempt_doc.to_dict() or {}) if attempt_doc.exists else {}
+            # Missing and someone else's attempt look identical: 404.
+            if not attempt_doc.exists or attempt.get("uid") != uid:
+                raise HTTPException(
+                    status_code=404, detail="Mock attempt not found."
+                )
+            user_doc = transaction.get(user_ref)
+            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            current, migration = _migration_updates(data)
+
+            if attempt.get("status") == "submitted":
+                if migration:
+                    transaction.set(user_ref, migration, merge=True)
+                stored = dict(attempt.get("result") or {})
+                stored["alreadySubmitted"] = True
+                stored["amountAwarded"] = 0
+                stored["newBalance"] = current
+                return stored
+            if int(time.time()) > int(attempt.get("expiresAtEpoch", 0)):
+                raise HTTPException(
+                    status_code=410,
+                    detail="This mock attempt has expired. Start a new attempt.",
+                )
+
+            question_ids = attempt.get("questionIds") or []
+            option_orders = attempt.get("optionOrders") or {}
+            unknown = set(answers) - set(question_ids)
+            if unknown:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Answers contain questions that are not in this attempt.",
+                )
+
+            correct = incorrect = unattempted = 0
+            results = []
+            for qid in question_ids:
+                question = bank.get(qid)
+                if question is None:  # bank changed mid-attempt; skip safely
+                    continue
+                order = option_orders.get(qid) or list(
+                    range(len(question["options"]))
+                )
+                shuffled = [question["options"][i] for i in order]
+                correct_index = shuffled.index(question["correctAnswer"])
+                selected = answers.get(qid)
+                if selected is not None and not (0 <= selected < len(shuffled)):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Selected option index is out of range.",
+                    )
+                if selected is None:
+                    unattempted += 1
+                    is_correct = False
+                elif shuffled[selected] == question["correctAnswer"]:
+                    # Compare text, not index: two bank questions have
+                    # the correct option text duplicated, and picking
+                    # either identical option must count as correct.
+                    correct += 1
+                    is_correct = True
+                else:
+                    incorrect += 1
+                    is_correct = False
+                results.append({
+                    "questionId": qid,
+                    "subject": question["subject"],
+                    "topic": question["topic"],
+                    "selectedIndex": selected,
+                    "correctIndex": correct_index,
+                    "correctAnswer": question["correctAnswer"],
+                    "isCorrect": is_correct,
+                    "hint": question.get("hint", ""),
+                    "explanation": question.get("explanation", ""),
+                })
+
+            total = len(results)
+            score = (
+                correct * MOCK_MARKS_CORRECT
+                + incorrect * MOCK_MARKS_INCORRECT
+            )
+            eligible = data.get("lastMockCoinAwardDate") != today_utc
+            award = (
+                MOCK_BASE_COINS + MOCK_COINS_PER_CORRECT * correct
+                if eligible else 0
+            )
+            new_total = min(MAX_BALANCE, current + award)
+            user_updates = {**migration, "jeeCoins": new_total}
+            if eligible:
+                user_updates["lastMockCoinAwardDate"] = today_utc
+            result = {
+                "success": True,
+                "attemptId": request.attemptId,
+                "alreadySubmitted": False,
+                "total": total,
+                "correct": correct,
+                "incorrect": incorrect,
+                "unattempted": unattempted,
+                "score": score,
+                "maxScore": total * MOCK_MARKS_CORRECT,
+                "amountAwarded": award,
+                "coinsAwarded": award,
+                "coinAwardEligible": eligible,
+                "newBalance": new_total,
+                "results": results,
+            }
+            transaction.set(user_ref, user_updates, merge=True)
+            transaction.set(
+                attempt_ref,
+                {
+                    "status": "submitted",
+                    "submittedAtEpoch": int(time.time()),
+                    "result": result,
+                },
+                merge=True,
+            )
+            # Audit trail alongside battle awards.
+            transaction.set(
+                _award_ref(db, uid, "mock", request.attemptId),
+                {
+                    "uid": uid,
+                    "kind": "mock",
+                    "refId": request.attemptId,
+                    "correct": correct,
+                    "total": total,
+                    "coins": award,
+                },
+            )
+            return result
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("mock submit failed")
+        raise HTTPException(status_code=500, detail="Could not submit the mock test. Please try again later.")
+
+
+@router.post("/mock-claim")
+def mock_claim_retired(current_user: dict = Depends(get_current_user)):
+    """Retired (P2): client-asserted mock coins are no longer awarded.
+
+    The old endpoint trusted the client's ``correct`` count, so a
+    fresh attemptId could farm up to 200 coins per call. It now
+    awards nothing and points at the server-scored flow. Kept as a
+    route (410, not 404) so old clients get a clear signal.
+    """
+    return JSONResponse(
+        status_code=410,
+        content={
+            "detail": (
+                "Mock coins are now awarded by server-side scoring. "
+                "Start an attempt with POST /api/v1/users/mock/start "
+                "and submit answers to POST /api/v1/users/mock/submit."
+            ),
+            "code": "mock_claim_retired",
+        },
+    )
 
 
 @router.post("/save-memory")
-async def save_memory(request: UpdateMemory):
-    """Save a weak topic or interaction to user's AI memory for JARVIS personalization."""
+def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_rate_limit)):
+    """Save a weak topic to the authenticated user's AI memory.
+
+    Stored prompt-injection defence (app/core/ai_memory.py): topic,
+    context, existing stored memory and the model's merged output are
+    all treated as untrusted data -- sanitised, JSON-isolated in the
+    merge prompt, and sanitised again before storage -- so crafted
+    text cannot become a standing instruction in later mentor calls.
+    Sync handler: Firestore + Gemini are blocking, FastAPI runs this
+    in the threadpool instead of stalling the event loop.
+    """
+    uid = require_same_uid(current_user, request.uid)
+    safe_topic = sanitize_untrusted_text(request.topic, 200)
+    if not safe_topic:
+        raise HTTPException(
+            status_code=400,
+            detail="Topic must describe a study topic.",
+        )
     try:
         db = firestore.client()
-        user_ref = db.collection("users").document(request.uid)
+        user_ref = db.collection("users").document(uid)
         user_doc = user_ref.get()
-
-        gemini_key = os.getenv("GEMINI_API_KEY")
-        
         existing_memory = ""
         if user_doc.exists:
-            existing_memory = user_doc.to_dict().get("ai_memory", "")
+            stored = (user_doc.to_dict() or {}).get("ai_memory", "")
+            existing_memory = sanitize_untrusted_text(stored, 2000)
 
-        # Use Gemini to smartly summarize and merge memory
-        if gemini_key and existing_memory:
-            genai.configure(api_key=gemini_key)
-            model = genai.GenerativeModel("gemini-2.5-flash")
-            merge_prompt = (
-                f"You maintain a concise student weakness profile for a JEE aspirant. "
-                f"Current profile: '{existing_memory}'. "
-                f"New data: student asked about '{request.topic}'. Context: '{request.context}'. "
-                f"Merge this into an updated profile in under 100 words. "
-                f"Keep only the most important weakness areas. Return ONLY the updated profile text, no explanation."
-            )
-            resp = model.generate_content(merge_prompt)
-            new_memory = resp.text.strip().replace("*", "").replace("#", "")
+        if existing_memory and os.getenv("GEMINI_API_KEY"):
+            try:
+                merged = generate_text(
+                    build_memory_merge_prompt(
+                        existing_memory, safe_topic, request.context
+                    )
+                )
+                new_memory = sanitize_memory_output(merged)
+            except GeminiNotConfigured:
+                new_memory = ""
+            if not new_memory:
+                # Model output was empty/unsafe: deterministic merge.
+                new_memory = sanitize_untrusted_text(
+                    f"{existing_memory} Weak in: {safe_topic}.", 2000
+                )
         else:
-            # First memory entry or no API key
-            new_memory = f"Weak in: {request.topic}. {request.context}".strip()
+            new_memory = fallback_memory(safe_topic, request.context)
+            if existing_memory:
+                new_memory = sanitize_untrusted_text(
+                    f"{existing_memory} {new_memory}", 2000
+                )
 
-        user_ref.set({"ai_memory": new_memory}, merge=True)
+        def work(transaction):
+            # Compare-and-write: if another save landed while the LLM
+            # merge ran, append this topic to the freshest memory
+            # instead of silently overwriting that save.
+            fresh_doc = transaction.get(user_ref)
+            fresh = ""
+            if fresh_doc.exists:
+                fresh = sanitize_untrusted_text(
+                    (fresh_doc.to_dict() or {}).get("ai_memory", ""), 2000
+                )
+            final = new_memory
+            if fresh and fresh != existing_memory:
+                final = sanitize_untrusted_text(
+                    f"{fresh} Weak in: {safe_topic}.", 2000
+                )
+            transaction.set(user_ref, {"ai_memory": final}, merge=True)
+            return final
 
-        return {"success": True, "memory": new_memory}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        final_memory = _run_transaction(db, work)
+        return {"success": True, "memory": final_memory}
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("save-memory failed")
+        raise HTTPException(status_code=500, detail="Could not save memory. Please try again later.")
 
 
 @router.get("/leaderboard")
-async def get_leaderboard(limit: int = 20):
-    """Get top players by JEE Coins for the global leaderboard."""
+def get_leaderboard(
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: dict = Depends(enforce_read_rate_limit),
+):
+    """Get top players by JEE Coins for the global leaderboard.
+
+    Authenticated only, limit capped at 100, and other users' uids are
+    never returned (SEC-13); ``isCurrentUser`` replaces the uid check
+    the frontend used for highlighting its own row.
+    """
     try:
         db = firestore.client()
         users_ref = db.collection("users").order_by("jeeCoins", direction=firestore.Query.DESCENDING).limit(limit)
@@ -91,48 +1569,78 @@ async def get_leaderboard(limit: int = 20):
         leaderboard = []
         rank = 1
         for doc in docs:
-            data = doc.to_dict()
+            data = doc.to_dict() or {}
+            name = data.get("displayName", data.get("name", "Anonymous"))
+            if not isinstance(name, str) or not name.strip():
+                name = "Anonymous"
             leaderboard.append({
                 "rank": rank,
-                "uid": doc.id,
-                "name": data.get("displayName", data.get("name", "Anonymous")),
-                "coins": data.get("jeeCoins", 0),
-                "streak": data.get("streak", 0),
-                "battleWins": data.get("battleWins", 0),
+                "name": name.strip()[:100],
+                "coins": _bounded_int(data.get("jeeCoins", 0)),
+                "streak": _bounded_int(data.get("streak", 0), maximum=MAX_STREAK),
+                "battleWins": _bounded_int(data.get("battleWins", 0)),
+                "isCurrentUser": doc.id == current_user.get("uid"),
             })
             rank += 1
 
         return {"leaderboard": leaderboard}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("leaderboard failed")
+        raise HTTPException(status_code=500, detail="Could not load the leaderboard. Please try again later.")
 
 
 @router.post("/update-streak")
-async def update_streak(uid: str):
-    """Update daily login streak for a user."""
+def update_streak(
+    uid: Optional[str] = Query(default=None, max_length=128),
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    """Update daily login streak for the authenticated user.
+
+    Transactional (P3): the old read-then-write let two concurrent
+    calls both see "not counted today" and both award the daily
+    coins/bonus. The day boundary is UTC, matching the mock daily
+    coin cap, instead of the server's local timezone.
+    """
+    uid = require_same_uid(current_user, uid)
     try:
-        from datetime import datetime, timedelta
         db = firestore.client()
         user_ref = db.collection("users").document(uid)
-        user_doc = user_ref.get()
+        today = datetime.now(timezone.utc).date()
+        today_str = today.isoformat()
+        yesterday_str = (today - timedelta(days=1)).isoformat()
 
-        today = datetime.now().strftime("%Y-%m-%d")
-
-        if user_doc.exists:
-            data = user_doc.to_dict()
+        def work(transaction):
+            user_doc = transaction.get(user_ref)
+            if not user_doc.exists:
+                transaction.set(
+                    user_ref,
+                    {"streak": 1, "lastActiveDate": today_str,
+                     "jeeCoins": 10},
+                    merge=True,
+                )
+                return {"streak": 1, "bonus": 0, "dailyCoins": 10,
+                        "newBalance": 10}
+            data = user_doc.to_dict() or {}
             last_active = data.get("lastActiveDate", "")
-            current_streak = data.get("streak", 0)
-
-            if last_active == today:
-                return {"streak": current_streak, "message": "Already counted today"}
-            
-            yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-            if last_active == yesterday:
-                new_streak = current_streak + 1
+            current_streak = _bounded_int(
+                data.get("streak", 0), maximum=MAX_STREAK
+            )
+            # Legacy stranded coins merge on this daily call too.
+            current_coins, migration = _migration_updates(data)
+            if last_active == today_str:
+                if migration:
+                    transaction.set(user_ref, migration, merge=True)
+                return {
+                    "streak": current_streak,
+                    "message": "Already counted today",
+                    "newBalance": current_coins,
+                }
+            if last_active == yesterday_str:
+                new_streak = min(MAX_STREAK, current_streak + 1)
             else:
-                new_streak = 1  # Reset streak
-
-            # Bonus coins for streaks
+                new_streak = 1  # Reset (incl. malformed stored date)
             bonus = 0
             if new_streak == 7:
                 bonus = 100
@@ -140,20 +1648,23 @@ async def update_streak(uid: str):
                 bonus = 500
             elif new_streak % 7 == 0:
                 bonus = 50
-
-            current_coins = data.get("jeeCoins", 0)
-            user_ref.update({
+            new_coins = min(MAX_BALANCE, current_coins + 10 + bonus)
+            transaction.set(
+                user_ref,
+                {**migration, "streak": new_streak,
+                 "lastActiveDate": today_str, "jeeCoins": new_coins},
+                merge=True,
+            )
+            return {
                 "streak": new_streak,
-                "lastActiveDate": today,
-                "jeeCoins": current_coins + 10 + bonus  # 10 daily + bonus
-            })
-            return {"streak": new_streak, "bonus": bonus, "dailyCoins": 10}
-        else:
-            user_ref.set({
-                "streak": 1,
-                "lastActiveDate": today,
-                "jeeCoins": 10
-            }, merge=True)
-            return {"streak": 1, "bonus": 0, "dailyCoins": 10}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+                "bonus": bonus,
+                "dailyCoins": 10,
+                "newBalance": new_coins,
+            }
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("update-streak failed")
+        raise HTTPException(status_code=500, detail="Could not update streak. Please try again later.")

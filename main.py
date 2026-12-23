@@ -1,47 +1,305 @@
+import contextvars
+import logging
 import os
-import sys
-from dotenv import load_dotenv 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-import firebase_admin
-from firebase_admin import credentials
+import re
+import time
+import uuid
 
 from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.core.auth import get_current_user
+from app.core.env_validation import validate_environment
+from app.core.error_tracking import init_error_tracking
+from app.core.firebase_init import init_firebase
+
+logger = logging.getLogger(__name__)
+
 load_dotenv()
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-
-
-try:
-    cred = credentials.Certificate("serviceAccountKey.json")
-    if not firebase_admin._apps:
-        firebase_admin.initialize_app(cred)
-    print(" Firebase initialized successfully.")
-except Exception as e:
-    print(f" Firebase initialization failed: {e}")
-
-
-app = FastAPI(title="JEE Solver API")
-
-from app.api.v1.endpoints import questions, solutions, auth, progress, ml, mentor, examiner, users, rag_features
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+# --- Structured logging with request ids (P3) -------------------------
+# Every log line carries the request id (or "-" outside a request) so
+# a client-visible failure can be traced to server logs via the
+# X-Request-ID response header. Query strings are never logged (they
+# can carry uids); only method + path + status + duration.
+_request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "request_id", default="-"
 )
 
-app.include_router(questions.router, prefix="/api/v1/questions", tags=["Questions"])
-app.include_router(solutions.router, prefix="/api/v1/solutions", tags=["Solutions"])
-app.include_router(auth.router, prefix="/api/v1/auth", tags=["Auth"])
-app.include_router(progress.router, prefix="/api/v1/progress", tags=["Progress"])
-app.include_router(ml.router, prefix="/api/v1/ml", tags=["ML Analysis"])
-app.include_router(mentor.router, prefix="/api/v1/mentor", tags=["Mentor"])
-app.include_router(examiner.router, prefix="/api/v1/examiner", tags=["Examiner"])
-app.include_router(users.router, prefix="/api/v1/users", tags=["Users"])
-app.include_router(rag_features.router, prefix="/api/v1/rag", tags=["RAG Features"])
+
+class _RequestIdFilter(logging.Filter):
+    def filter(self, record):
+        record.request_id = _request_id_var.get()
+        return True
+
+
+logging.basicConfig(
+    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
+    format=(
+        "%(asctime)s %(levelname)s %(name)s "
+        "[req=%(request_id)s] %(message)s"
+    ),
+)
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(_RequestIdFilter())
+
+# Fail fast on misconfiguration (bad CORS, typo'd limits, ...) before
+# touching Firebase or serving traffic. Messages name variables only,
+# never values.
+APP_ENV = validate_environment()
+
+# Env-gated error tracking: bina SENTRY_DSN ke no-op (SDK import hi
+# nahi hota); DSN ho toh PII-scrubbed Sentry (app/core/error_tracking).
+init_error_tracking()
+
+# Fail closed: without valid env-supplied Firebase credentials the app
+# does not start. Credential files inside the repo are never loaded.
+# This must run before importing the endpoint routers, some of which
+# create a Firestore client at import time.
+init_firebase()
+
+# Interactive docs/OpenAPI are disabled so that the only public routes
+# are `/`, `/api/v1/health` and `/api/v1/ready`; every API route
+# requires a verified
+# Firebase ID token (router-level dependency below, plus per-handler
+# dependencies where the uid or rate limiting is needed).
+app = FastAPI(
+    title="JEE Solver API",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+from app.api.v1.endpoints import questions, solutions, progress, ml, mentor, examiner, users, rag_features, assessment
+
+
+def get_allowed_origins() -> list:
+    """CORS origins from ``ALLOWED_ORIGINS`` (comma-separated).
+
+    Defaults to the local frontend only. A wildcard entry is dropped
+    (never honoured): credentialed CORS with ``*`` is unsafe, so
+    production must list its real frontend origin(s) explicitly, e.g.
+    ``ALLOWED_ORIGINS=https://app.example.com``.
+    """
+    raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
+    origins = []
+    for origin in raw.split(","):
+        origin = origin.strip().rstrip("/")
+        if not origin:
+            continue
+        if origin == "*":
+            logger.warning(
+                "Ignoring '*' in ALLOWED_ORIGINS: list explicit origins instead"
+            )
+            continue
+        origins.append(origin)
+    return origins
+
+
+_allowed_origins = get_allowed_origins()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins,
+    # Credentials are only ever sent to the explicit origins above.
+    allow_credentials=bool(_allowed_origins),
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Retry-After", "X-Request-ID"],
+)
+
+
+# --- Security headers, request id, body cap (P3 re-audit) -------------
+# Pure ASGI middleware, outermost, so even error responses carry the
+# headers. This is a JSON API: no framing, no sniffing, no referrer,
+# no caching of authenticated responses, CSP that allows nothing.
+# HSTS is sent only on https requests (direct or via a proxy's
+# X-Forwarded-Proto) so local http development is unaffected.
+
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_JSON_BODY_LIMIT = 256 * 1024
+
+
+def _body_limit(headers: dict) -> int:
+    raw = os.getenv("MAX_REQUEST_BODY_BYTES", "").strip()
+    default = 12 * 1024 * 1024  # 10 MB image + multipart overhead
+    try:
+        limit = int(raw) if raw else default
+        if limit <= 0:
+            limit = default
+    except ValueError:
+        limit = default
+    content_type = headers.get("content-type", "")
+    if "application/json" in content_type:
+        # No legitimate JSON body here is anywhere near 256 KB (every
+        # field is length-capped); reject abuse before JSON parsing.
+        return min(limit, _JSON_BODY_LIMIT)
+    return limit
+
+
+class SecurityMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in scope.get("headers", [])
+        }
+        incoming_id = headers.get("x-request-id", "")
+        request_id = (
+            incoming_id if _REQUEST_ID_RE.match(incoming_id)
+            else uuid.uuid4().hex
+        )
+        token = _request_id_var.set(request_id)
+        started = time.monotonic()
+        status_holder = {"status": 0}
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                status_holder["status"] = message["status"]
+                raw = [
+                    (k, v) for k, v in message.get("headers", [])
+                    if k.lower() not in (
+                        b"x-content-type-options", b"x-frame-options",
+                        b"referrer-policy", b"content-security-policy",
+                        b"x-request-id", b"cache-control",
+                        b"strict-transport-security",
+                    )
+                ]
+                extra = [
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"referrer-policy", b"no-referrer"),
+                    (b"content-security-policy",
+                     b"default-src 'none'; frame-ancestors 'none'"),
+                    (b"x-request-id", request_id.encode()),
+                ]
+                if scope.get("path", "").startswith("/api/"):
+                    extra.append((b"cache-control", b"no-store"))
+                forwarded_proto = headers.get(
+                    "x-forwarded-proto", ""
+                ).split(",")[0].strip()
+                if scope.get("scheme") == "https" or forwarded_proto == "https":
+                    extra.append((
+                        b"strict-transport-security",
+                        b"max-age=31536000; includeSubDomains",
+                    ))
+                message = {**message, "headers": raw + extra}
+            await send(message)
+
+        limit = _body_limit(headers)
+        # Pre-read the body (bounded by limit+1): Starlette turns a
+        # receive-side exception into a 400, so enforce the cap here
+        # and answer a clean 413 without invoking the app. Buffering
+        # is bounded by the same limit the upload validator uses.
+        body_chunks = []
+        received_bytes = 0
+        too_large = False
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                _request_id_var.reset(token)
+                return
+            if message["type"] != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            received_bytes += len(chunk)
+            if received_bytes > limit:
+                too_large = True
+                break
+            body_chunks.append(chunk)
+            if not message.get("more_body"):
+                break
+
+        async def replay_receive():
+            return {
+                "type": "http.request",
+                "body": b"".join(body_chunks),
+                "more_body": False,
+            }
+
+        try:
+            if too_large:
+                body = b'{"detail":"Request body too large."}'
+                await send_with_headers({
+                    "type": "http.response.start",
+                    "status": 413,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                })
+                await send({"type": "http.response.body", "body": body})
+                status_holder["status"] = 413
+            else:
+                await self.app(scope, replay_receive, send_with_headers)
+        finally:
+            logger.info(
+                "%s %s -> %s in %.0fms",
+                scope.get("method", "-"), scope.get("path", "-"),
+                status_holder["status"] or "-",
+                (time.monotonic() - started) * 1000,
+            )
+            _request_id_var.reset(token)
+
+
+
+app.add_middleware(SecurityMiddleware)
+
+
+# --- Generic error responses (P1, SEC-11) ------------------------------
+# Internal exception details (Firestore/Gemini/library errors) are logged
+# server-side only; clients always get a generic message. The
+# HTTPException handler also covers endpoints that still raise
+# ``HTTPException(detail=str(e))``: any 5xx detail is replaced, while
+# deliberate 4xx messages (401/403/400/413/429) pass through unchanged.
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    if exc.status_code >= 500:
+        logger.error(
+            "HTTP %s on %s %s: %s",
+            exc.status_code, request.method, request.url.path, exc.detail,
+        )
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": "Internal server error. Please try again later."},
+            headers=getattr(exc, "headers", None) or {},
+        )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=getattr(exc, "headers", None) or {},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception(
+        "Unhandled error on %s %s", request.method, request.url.path
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error. Please try again later."},
+    )
+
+
+_auth = [Depends(get_current_user)]
+
+app.include_router(questions.router, prefix="/api/v1/questions", tags=["Questions"], dependencies=_auth)
+app.include_router(solutions.router, prefix="/api/v1/solutions", tags=["Solutions"], dependencies=_auth)
+app.include_router(progress.router, prefix="/api/v1/progress", tags=["Progress"], dependencies=_auth)
+app.include_router(ml.router, prefix="/api/v1/ml", tags=["ML Analysis"], dependencies=_auth)
+app.include_router(mentor.router, prefix="/api/v1/mentor", tags=["Mentor"], dependencies=_auth)
+app.include_router(examiner.router, prefix="/api/v1/examiner", tags=["Examiner"], dependencies=_auth)
+app.include_router(users.router, prefix="/api/v1/users", tags=["Users"], dependencies=_auth)
+app.include_router(assessment.router, prefix="/api/v1/users", tags=["Assessment"], dependencies=_auth)
+app.include_router(rag_features.router, prefix="/api/v1/rag", tags=["RAG Features"], dependencies=_auth)
 
 @app.get("/")
 def root():
@@ -49,4 +307,58 @@ def root():
 
 @app.get("/api/v1/health")
 def health_check():
+    # Liveness only: koi external call nahi, LB health check yahin.
     return {"status": "ok", "message": "API is running"}
+
+
+@app.get("/api/v1/ready")
+def readiness_check():
+    """Readiness probe (P3 final integration).
+
+    Default mein shallow hai: process up hai aur config validate ho
+    chuka hai, isliye ready — koi external call nahi. Operator
+    ``HEALTH_DEEP_CHECK=true`` set kare tabhi deep checks chalte
+    hain (Firestore read, REDIS_URL ho toh Redis ping, AI key
+    maujood hai ya nahi sirf boolean). Response mein sirf check ke
+    naam aur ok/error jaata hai — exception detail, URL ya secret
+    kabhi nahi. Deep check fail ho toh 503, taaki platform traffic
+    rok sake; liveness (/health) isse alag rehta hai.
+    """
+    deep = os.getenv("HEALTH_DEEP_CHECK", "").strip().lower() in (
+        "1", "true", "yes",
+    )
+    if not deep:
+        return {"status": "ready", "checks": {"config": "ok"}}
+    checks = {"config": "ok"}
+    ok = True
+    try:
+        from firebase_admin import firestore
+
+        firestore.client().collection("_health").document("ping").get()
+        checks["firestore"] = "ok"
+    except Exception:
+        checks["firestore"] = "error"
+        ok = False
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    if redis_url:
+        try:
+            import redis
+
+            client = redis.Redis.from_url(
+                redis_url, socket_connect_timeout=2, socket_timeout=2
+            )
+            client.ping()
+            checks["redis"] = "ok"
+        except Exception:
+            checks["redis"] = "error"
+            ok = False
+    # AI key sirf maujoodgi: value kabhi response/log mein nahi.
+    checks["aiKeyConfigured"] = (
+        "ok" if os.getenv("GEMINI_API_KEY", "").strip() else "missing"
+    )
+    if not ok:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "checks": checks},
+        )
+    return {"status": "ready", "checks": checks}

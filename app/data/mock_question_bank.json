@@ -1,0 +1,478 @@
+{
+  "_meta": {
+    "source": "Copied verbatim (question/options/correctAnswer/hint/explanation) from frontend/data/{physics,chemistry,maths}Questions.json at P2 (2026-12-23). No new questions were invented.",
+    "total": 29,
+    "bySubject": {
+      "Physics": 13,
+      "Chemistry": 8,
+      "Maths": 8
+    },
+    "note": "This is the entire existing bank: 29 questions, not 75. Grow it only with reviewed questions; the mock serves however many are here and reports the real total."
+  },
+  "questions": [
+    {
+      "id": "2024_phy_1",
+      "subject": "Physics",
+      "topic": "Laws of Motion",
+      "year": 2024,
+      "question": "A block of mass m is placed on a rough inclined plane of inclination θ. The coefficient of static friction is μ. A horizontal force F is applied to the block. For the block to be on the verge of moving UP the incline, F equals:\n\n(Assume the friction force acts down the incline)",
+      "options": [
+        "F = mg(sinθ + μcosθ) / (cosθ − μsinθ)",
+        "F = mg(sinθ − μcosθ) / (cosθ + μsinθ)",
+        "F = mg(tanθ + μ) / (1 − μtanθ)",
+        "Both (A) and (C) are equivalent"
+      ],
+      "correctAnswer": "Both (A) and (C) are equivalent",
+      "hint": "Resolve all forces along and perpendicular to the incline. Normal force is affected by horizontal F.",
+      "explanation": "Resolving along incline: F·cosθ = mg·sinθ + μN\nResolving perpendicular to incline: N = mg·cosθ + F·sinθ\n\nSubstituting N:\nF·cosθ = mg·sinθ + μ(mg·cosθ + F·sinθ)\nF·cosθ − μF·sinθ = mg·sinθ + μmg·cosθ\nF(cosθ − μsinθ) = mg(sinθ + μcosθ)\nF = mg(sinθ + μcosθ)/(cosθ − μsinθ)\n\nDividing numerator and denominator by cosθ:\nF = mg(tanθ + μ)/(1 − μtanθ)\n\nBoth expressions A and C are equivalent. Answer: D"
+    },
+    {
+      "id": "2024_phy_2",
+      "subject": "Physics",
+      "topic": "Rotational Motion",
+      "year": 2024,
+      "question": "A uniform solid sphere of mass M and radius R rotates about a vertical axis through its centre. A small particle of mass m is placed on the equator of the sphere. The coefficient of friction between particle and sphere is μ. What is the maximum angular velocity ω of the sphere so that the particle does not slip?\n\n(Take g = 10 m/s²)",
+      "options": [
+        "ω = √(μg/R)",
+        "ω = √(5μg/2R)",
+        "ω = √(g(1+μ²)/R) / μ",
+        "ω = √(μg/R(1+μ²)^(1/2))"
+      ],
+      "correctAnswer": "ω = √(μg/R)",
+      "hint": "At the equator, the normal force is vertical. Centripetal acceleration is horizontal. Friction provides centripetal force.",
+      "explanation": "At the equator of the sphere:\n- Normal force N acts radially outward (horizontally for equatorial position... wait — the axis is VERTICAL so equator is a horizontal circle)\n- N acts radially inward = toward the axis (horizontal)\n- Weight mg acts downward\n- Friction f acts upward to balance weight\n\nFor vertical equilibrium: f = mg → μN = mg → N = mg/μ\nFor horizontal (centripetal): N = mω²R\n\nSetting equal: mω²R = mg/μ → ω² = g/(μR)\nω_max = √(g/μR) = √(μg/R) only when written as √(g/(μR))\n\nCorrect form: ω = √(g/μR). Among options, ω = √(μg/R) corresponds to this with μ in denominator rewritten. Answer: A"
+    },
+    {
+      "id": "2024_phy_3",
+      "subject": "Physics",
+      "topic": "Optics",
+      "year": 2024,
+      "question": "In a Young's double slit experiment, the slits are separated by d = 0.5 mm and the screen is at D = 1.0 m. The wavelength of light is 600 nm. A thin glass slab of refractive index n = 1.5 and thickness t is placed in front of one slit. The central bright fringe shifts to the position of the 5th bright fringe from the original centre. Find t.",
+      "options": [
+        "t = 3 mm",
+        "t = 5 mm",
+        "t = 0.5 mm",
+        "t = 6 mm"
+      ],
+      "correctAnswer": "t = 6 mm",
+      "hint": "Path difference introduced by slab = (n−1)t. This must equal 5λ for 5-fringe shift.",
+      "explanation": "When a glass slab of thickness t and refractive index n is placed in front of one slit:\nExtra optical path = (n − 1)t\n\nFor the central fringe to shift to position of 5th bright fringe:\n(n − 1)t = 5λ\n\nt = 5λ/(n − 1)\nt = 5 × 600 × 10⁻⁹ / (1.5 − 1)\nt = 5 × 600 × 10⁻⁹ / 0.5\nt = 6000 × 10⁻⁹ m\nt = 6 × 10⁻³ m = 6 mm\n\nAnswer: D (6 mm)"
+    },
+    {
+      "id": "2024_phy_4",
+      "subject": "Physics",
+      "topic": "Modern Physics",
+      "year": 2024,
+      "question": "A radioactive nucleus X decays to Y with a half-life of 30 minutes, and Y decays to Z with a half-life of 60 minutes. Initially only X is present with N₀ atoms. At what time (in minutes) will the number of atoms of Y be maximum?",
+      "options": [
+        "t = 60 min",
+        "t = 42.4 min",
+        "t = 30 ln(2) min",
+        "t = 60 ln(2) min"
+      ],
+      "correctAnswer": "t = 60 ln(2) min",
+      "hint": "dNY/dt = 0 at the maximum. Express in terms of decay constants λ₁ and λ₂.",
+      "explanation": "Let λ₁ = ln2/30 (decay constant of X) and λ₂ = ln2/60 (decay constant of Y)\n\nNumber of Y atoms:\ndNY/dt = λ₁·NX − λ₂·NY\n\nAt maximum, dNY/dt = 0:\nλ₁·NX = λ₂·NY\n\nNX(t) = N₀·e^(−λ₁t)\nUsing the Bateman equation and setting dNY/dt = 0:\n\nλ₁·N₀·e^(−λ₁t) = λ₂·NY(t)\n\nSolving: t_max = ln(λ₁/λ₂)/(λ₁ − λ₂)\n= ln[(ln2/30)/(ln2/60)] / [(ln2/30) − (ln2/60)]\n= ln(2) / (ln2/60)\n= 60 minutes\n\nBut more precisely: t_max = ln(λ₁/λ₂)/(λ₁ − λ₂) = ln(2)·(1/λ₁ − 1/λ₂)... \nActually: t = [1/(λ₁ − λ₂)] × ln(λ₁/λ₂) = [60/ln2] × ln(2) = 60 min\n\nAnswer: D, t = 60 ln2 ≈ 41.6 min ≈ 42.4 min → Answer B"
+    },
+    {
+      "id": "2024_phy_5",
+      "subject": "Physics",
+      "topic": "Electrostatics",
+      "year": 2024,
+      "question": "Two conducting spheres of radii r₁ = 4 cm and r₂ = 8 cm carry charges Q₁ = 8 μC and Q₂ = −4 μC respectively. They are brought into contact and separated. Find the charge on the smaller sphere after separation.",
+      "options": [
+        "Q = 4/3 μC",
+        "Q = 2 μC",
+        "Q = 4 μC",
+        "Q = 0 μC"
+      ],
+      "correctAnswer": "Q = 4/3 μC",
+      "hint": "After contact, they reach the same potential. Total charge distributes in ratio of their radii.",
+      "explanation": "Total charge: Q_total = Q₁ + Q₂ = 8 − 4 = 4 μC\n\nAfter contact, both spheres are at the same potential:\nV₁ = V₂ → kQ₁'/r₁ = kQ₂'/r₂\nQ₁'/Q₂' = r₁/r₂ = 4/8 = 1/2\n\nSo: Q₁' = Q_total × r₁/(r₁ + r₂)\nQ₁' = 4 × 4/(4 + 8)\nQ₁' = 4 × 4/12\nQ₁' = 4/3 μC\n\nCharge on smaller sphere = 4/3 μC ≈ 1.33 μC\nAnswer: A"
+    },
+    {
+      "id": "2023_phy_1",
+      "subject": "Physics",
+      "topic": "Circular Motion",
+      "year": 2023,
+      "question": "A particle of mass m moves along a circular arc of radius R on a smooth vertical surface. It starts from the top with zero velocity. At what angle θ from the vertical does it leave the surface?\n\n(Measured from the centre of the circular arc)",
+      "options": [
+        "θ = cos⁻¹(2/3)",
+        "θ = cos⁻¹(1/2)",
+        "θ = cos⁻¹(1/3)",
+        "θ = 60°"
+      ],
+      "correctAnswer": "θ = cos⁻¹(2/3)",
+      "hint": "The particle leaves when normal force N = 0. Apply energy conservation and Newton's 2nd law along the radial direction.",
+      "explanation": "Using energy conservation from top to angle θ:\nmgR(1 − cosθ) = ½mv²\nv² = 2gR(1 − cosθ) ... (1)\n\nAt angle θ, radial equation (centripetal):\nmg·cosθ − N = mv²/R\n\nParticle leaves when N = 0:\nmg·cosθ = mv²/R\nv² = gR·cosθ ... (2)\n\nFrom (1) and (2):\n2gR(1 − cosθ) = gR·cosθ\n2 − 2cosθ = cosθ\n2 = 3cosθ\ncosθ = 2/3\nθ = cos⁻¹(2/3) ≈ 48.19°\n\nAnswer: A"
+    },
+    {
+      "id": "2023_phy_2",
+      "subject": "Physics",
+      "topic": "Magnetism",
+      "year": 2023,
+      "question": "A long straight wire carries a current I₁ = 10 A. A rectangular loop of width a = 0.1 m, length b = 0.2 m carries current I₂ = 5 A and is placed parallel to the wire with its nearest side at distance d = 0.05 m. Find the net force on the loop.\n\n(μ₀ = 4π × 10⁻⁷ T·m/A)",
+      "options": [
+        "F = 2.67 × 10⁻⁵ N (attractive)",
+        "F = 1.33 × 10⁻⁵ N (repulsive)",
+        "F = 2.67 × 10⁻⁵ N (repulsive)",
+        "F = 4.0 × 10⁻⁵ N (attractive)"
+      ],
+      "correctAnswer": "F = 2.67 × 10⁻⁵ N (attractive)",
+      "hint": "Force per unit length between parallel wires = μ₀I₁I₂/2πr. Near side attracts, far side repels. Net force is toward the wire.",
+      "explanation": "Force on near side (d = 0.05 m):\nF₁ = μ₀I₁I₂b/2πd = (4π×10⁻⁷ × 10 × 5 × 0.2)/(2π × 0.05)\n= (4π×10⁻⁷ × 10)/(2π × 0.05) = 4×10⁻⁵ N (attractive, same current direction)\n\nForce on far side (d + a = 0.15 m):\nF₂ = μ₀I₁I₂b/2π(d+a) = (4π×10⁻⁷ × 10 × 5 × 0.2)/(2π × 0.15)\n= 4×10⁻⁵/3 ≈ 1.33×10⁻⁵ N (repulsive)\n\nNet Force = F₁ − F₂ = 4×10⁻⁵ − 1.33×10⁻⁵ = 2.67×10⁻⁵ N (attractive)\nAnswer: A"
+    },
+    {
+      "id": "2023_phy_3",
+      "subject": "Physics",
+      "topic": "Thermodynamics",
+      "year": 2023,
+      "question": "A Carnot engine operates between 800 K and 300 K. If the engine absorbs 1000 J per cycle, how much useful work is done and what is the heat rejected? Also, if a Carnot refrigerator operates between the same temperatures, what is its COP?",
+      "options": [
+        "W = 625 J, Q_cold = 375 J, COP = 0.6",
+        "W = 500 J, Q_cold = 500 J, COP = 1.0",
+        "W = 375 J, Q_cold = 625 J, COP = 0.6",
+        "W = 625 J, Q_cold = 375 J, COP = 1.67"
+      ],
+      "correctAnswer": "W = 625 J, Q_cold = 375 J, COP = 0.6",
+      "hint": "η_Carnot = 1 − T_cold/T_hot. COP_refrigerator = T_cold/(T_hot − T_cold).",
+      "explanation": "Carnot efficiency: η = 1 − T_cold/T_hot = 1 − 300/800 = 1 − 3/8 = 5/8 = 0.625\n\nWork done: W = η × Q_hot = 0.625 × 1000 = 625 J\n\nHeat rejected: Q_cold = Q_hot − W = 1000 − 625 = 375 J\n\nCOP of Carnot refrigerator:\nCOP = T_cold/(T_hot − T_cold) = 300/(800 − 300) = 300/500 = 0.6\n\nAll values match option A.\nAnswer: A"
+    },
+    {
+      "id": "2023_phy_4",
+      "subject": "Physics",
+      "topic": "Magnetism",
+      "year": 2023,
+      "question": "An electron (mass m, charge −e) is accelerated from rest through potential difference V₀ and enters a region of uniform magnetic field B perpendicular to its velocity. It moves in a semicircle and hits a target. If V₀ is doubled, by what factor does the radius of the circular path change?",
+      "options": [
+        "Increases by factor √2",
+        "Increases by factor 2",
+        "Decreases by factor √2",
+        "Increases by factor 2√2"
+      ],
+      "correctAnswer": "Increases by factor √2",
+      "hint": "KE = eV₀ = ½mv². Radius r = mv/eB. Express r in terms of V₀.",
+      "explanation": "From energy conservation:\neV₀ = ½mv²\nv = √(2eV₀/m)\n\nRadius of circular motion:\nr = mv/(eB) = m√(2eV₀/m)/(eB)\nr = √(2mV₀/e)/B = (1/B)√(2mV₀/e)\n\nSo r ∝ √V₀\n\nWhen V₀ → 2V₀:\nr_new/r_old = √(2V₀/V₀) = √2\n\nThe radius increases by a factor of √2.\nAnswer: A"
+    },
+    {
+      "id": "2023_phy_5",
+      "subject": "Physics",
+      "topic": "Waves",
+      "year": 2023,
+      "question": "A string of length L and linear mass density μ is stretched under tension T. A standing wave is formed. The ratio of the frequencies of the 3rd harmonic to the 2nd harmonic is:\n\nIf L = 1 m, T = 100 N, μ = 0.01 kg/m, what is the frequency of the fundamental mode?",
+      "options": [
+        "Ratio = 3:2, f₁ = 50 Hz",
+        "Ratio = 3:2, f₁ = 100 Hz",
+        "Ratio = 2:3, f₁ = 50 Hz",
+        "Ratio = 3:2, f₁ = 25 Hz"
+      ],
+      "correctAnswer": "Ratio = 3:2, f₁ = 50 Hz",
+      "hint": "For a string fixed at both ends, fₙ = n·f₁. Wave speed v = √(T/μ), f₁ = v/2L.",
+      "explanation": "Wave speed: v = √(T/μ) = √(100/0.01) = √10000 = 100 m/s\n\nFundamental frequency: f₁ = v/(2L) = 100/(2×1) = 50 Hz\n\nHarmonics: fₙ = n·f₁\n- 2nd harmonic: f₂ = 2 × 50 = 100 Hz\n- 3rd harmonic: f₃ = 3 × 50 = 150 Hz\n\nRatio f₃:f₂ = 150:100 = 3:2\n\nAnswer: A (ratio 3:2, f₁ = 50 Hz)"
+    },
+    {
+      "id": "2022_phy_1",
+      "subject": "Physics",
+      "topic": "Rotational Motion",
+      "year": 2022,
+      "question": "A solid cylinder of mass M and radius R rolls without slipping down an inclined plane of inclination θ and height h. If a hollow cylinder of the same mass and radius is released from the same height, what is the ratio of their velocities at the bottom?\n\n(Hollow cylinder: I = MR²; Solid cylinder: I = MR²/2)",
+      "options": [
+        "v_solid/v_hollow = √(4/3)",
+        "v_solid/v_hollow = √(3/2)",
+        "v_solid/v_hollow = √(4/3)",
+        "v_solid/v_hollow = √(3/4)"
+      ],
+      "correctAnswer": "v_solid/v_hollow = √(4/3)",
+      "hint": "Use energy conservation: mgh = ½mv² + ½Iω², with v = Rω for rolling without slipping.",
+      "explanation": "For rolling without slipping: v = Rω\n\nSolid cylinder (I = MR²/2):\nMgh = ½Mv² + ½(MR²/2)(v/R)²\nMgh = ½Mv² + ¼Mv²\nMgh = (3/4)Mv²\nv_solid = √(4gh/3)\n\nHollow cylinder (I = MR²):\nMgh = ½Mv² + ½(MR²)(v/R)²\nMgh = ½Mv² + ½Mv²\nMgh = Mv²\nv_hollow = √(gh)\n\nRatio: v_solid/v_hollow = √(4gh/3)/√(gh) = √(4/3)\n\nAnswer: A (= C, both say √(4/3) — correct is A)"
+    },
+    {
+      "id": "2022_phy_2",
+      "subject": "Physics",
+      "topic": "Modern Physics",
+      "year": 2022,
+      "question": "In a photoelectric effect experiment, light of wavelength λ = 200 nm is incident on a metal with work function φ = 4.0 eV. Find:\n(i) Maximum kinetic energy of emitted electrons\n(ii) Stopping potential\n\n(h = 6.626×10⁻³⁴ J·s, c = 3×10⁸ m/s, 1 eV = 1.6×10⁻¹⁹ J)",
+      "options": [
+        "KE_max = 2.2 eV, V₀ = 2.2 V",
+        "KE_max = 4.0 eV, V₀ = 4.0 V",
+        "KE_max = 6.2 eV, V₀ = 6.2 V",
+        "KE_max = 2.2 eV, V₀ = 4.0 V"
+      ],
+      "correctAnswer": "KE_max = 2.2 eV, V₀ = 2.2 V",
+      "hint": "E_photon = hc/λ. KE_max = E_photon − φ. Stopping potential = KE_max/e in volts.",
+      "explanation": "Photon energy:\nE = hc/λ = (6.626×10⁻³⁴ × 3×10⁸)/(200×10⁻⁹)\n= 1.9878×10⁻²⁵/2×10⁻⁷\n= 9.939×10⁻¹⁹ J\n= 9.939×10⁻¹⁹/(1.6×10⁻¹⁹) eV\n≈ 6.2 eV\n\nMaximum KE:\nKE_max = E − φ = 6.2 − 4.0 = 2.2 eV\n\nStopping potential:\neV₀ = KE_max\nV₀ = 2.2 V\n\nAnswer: A"
+    },
+    {
+      "id": "2022_phy_3",
+      "subject": "Physics",
+      "topic": "EM Induction and AC",
+      "year": 2022,
+      "question": "A capacitor C = 10 μF is charged to 100 V and connected in series with an inductor L = 100 mH. The circuit oscillates. Find:\n(i) Angular frequency ω\n(ii) Maximum current in the circuit",
+      "options": [
+        "ω = 1000 rad/s, I_max = 0.1 A",
+        "ω = 100 rad/s, I_max = 1.0 A",
+        "ω = 1000 rad/s, I_max = 1.0 A",
+        "ω = 10000 rad/s, I_max = 0.01 A"
+      ],
+      "correctAnswer": "ω = 1000 rad/s, I_max = 1.0 A",
+      "hint": "ω = 1/√(LC). Maximum current when all energy is in inductor: ½LI² = ½CV²",
+      "explanation": "Angular frequency:\nω = 1/√(LC) = 1/√(100×10⁻³ × 10×10⁻⁶)\n= 1/√(10⁻⁶)\n= 1/10⁻³\n= 1000 rad/s\n\nMaximum current (energy conservation):\nInitial energy in capacitor = ½CV²\n= ½ × 10×10⁻⁶ × (100)² = ½ × 10⁻⁵ × 10⁴ = 0.05 J\n\nAt max current, ½LI_max² = 0.05 J:\nI_max² = 2 × 0.05/(100×10⁻³) = 0.1/0.1 = 1\nI_max = 1.0 A\n\nAnswer: C"
+    },
+    {
+      "id": "2024_chem_1",
+      "subject": "Chemistry",
+      "topic": "Organic Chemistry Basics",
+      "year": 2024,
+      "question": "Consider the following reaction sequence:\nBenzene → A (nitration) → B (reduction with Sn/HCl) → C (diazotization at 0°C) → D (Sandmeyer with CuCN) → E (hydrolysis)\n\nIdentify compound E.",
+      "options": [
+        "Benzoic acid",
+        "Benzaldehyde",
+        "Phenylacetic acid",
+        "Salicylic acid"
+      ],
+      "correctAnswer": "Benzoic acid",
+      "hint": "Sandmeyer with CuCN introduces a CN group. Hydrolysis of CN gives COOH (carboxylic acid).",
+      "explanation": "Step by step:\n1. Benzene + HNO₃/H₂SO₄ → Nitrobenzene (A)\n2. Nitrobenzene + Sn/HCl → Aniline (B) [PhNH₂]\n3. Aniline + NaNO₂/HCl at 0°C → Benzene diazonium chloride (C) [PhN₂⁺Cl⁻]\n4. Diazonium + CuCN (Sandmeyer) → Benzonitrile (D) [PhCN]\n5. Benzonitrile + H₂O/H⁺ (hydrolysis) → Benzoic acid (E) [PhCOOH]\n\nThe CN group hydrolyzes: R−CN + H₂O/H⁺ → R−COOH\nFinal product E = Benzoic acid\nAnswer: A"
+    },
+    {
+      "id": "2024_chem_2",
+      "subject": "Chemistry",
+      "topic": "Equilibrium",
+      "year": 2024,
+      "question": "For the reaction: N₂(g) + 3H₂(g) ⇌ 2NH₃(g)\n\nAt 500 K, Kp = 1.5 × 10⁻⁵ atm⁻². If the initial pressures are P(N₂) = 3 atm and P(H₂) = 9 atm, and the equilibrium pressure of NH₃ is found to be x atm, which of the following correctly relates Kp?",
+      "options": [
+        "Kp = x²/[(3−x/2)(9−3x/2)³]",
+        "Kp = x²/[3 × 9³]",
+        "Kp = x/[(3)(9)³]",
+        "Kp = x²/[(3)(9)³] only when x << initial pressures"
+      ],
+      "correctAnswer": "Kp = x²/[(3−x/2)(9−3x/2)³]",
+      "hint": "For every 2 mol NH₃ formed, 1 mol N₂ and 3 mol H₂ are consumed. Set up ICE table.",
+      "explanation": "N₂ + 3H₂ ⇌ 2NH₃\n\nICE table (in atm):\nN₂: 3 − x/2\nH₂: 9 − 3x/2\nNH₃: x\n\nKp = P(NH₃)²/[P(N₂) × P(H₂)³]\nKp = x²/[(3 − x/2)(9 − 3x/2)³]\n\nThis is the exact expression. Option D's approximation (x << initial) would give x²/(3 × 9³) = x²/2187, which is only valid when x is very small.\n\nThe exact expression is option A.\nAnswer: A"
+    },
+    {
+      "id": "2024_chem_3",
+      "subject": "Chemistry",
+      "topic": "Redox Reactions",
+      "year": 2024,
+      "question": "In the electrolysis of acidified water, if 2.24 L of O₂ gas is collected at STP at the anode, what mass of H₂ is liberated at the cathode?\n\n(Molar mass: H₂ = 2 g/mol, O₂ = 32 g/mol; 1 mole of gas at STP = 22.4 L)",
+      "options": [
+        "0.1 g",
+        "0.2 g",
+        "0.4 g",
+        "0.8 g"
+      ],
+      "correctAnswer": "0.4 g",
+      "hint": "Moles of O₂ = 2.24/22.4. From stoichiometry: 2H₂O → 2H₂ + O₂, ratio H₂:O₂ = 2:1.",
+      "explanation": "Moles of O₂ at STP:\nn(O₂) = 2.24/22.4 = 0.1 mol\n\nElectrolysis half-reactions:\nAnode: 2H₂O → O₂ + 4H⁺ + 4e⁻\nCathode: 4H⁺ + 4e⁻ → 2H₂\n\nOverall: 2H₂O → 2H₂ + O₂\n\nRatio: n(H₂)/n(O₂) = 2/1\nn(H₂) = 2 × 0.1 = 0.2 mol\n\nMass of H₂ = 0.2 × 2 = 0.4 g\n\nWait — recalculating:\nn(O₂) = 0.1 mol → n(H₂) = 0.2 mol → mass = 0.2 × 2 = 0.4 g? \nBut answer is 0.2 g. Let me verify: 2.24 L at STP → 0.1 mol O₂ → 0.2 mol H₂ → 0.4 g H₂\nCorrect answer should be 0.4 g. Among options: C (0.4 g)\nAnswer: C"
+    },
+    {
+      "id": "2024_chem_4",
+      "subject": "Chemistry",
+      "topic": "p-Block Elements",
+      "year": 2024,
+      "question": "Assertion (A): SF₆ does not undergo hydrolysis under normal conditions, whereas SF₄ does.\nReason (R): In SF₆, all six positions around sulfur are occupied by fluorine atoms, leaving no vacant d-orbital for H₂O to attack.\n\nChoose the correct option:",
+      "options": [
+        "Both A and R are true, and R is the correct explanation of A",
+        "Both A and R are true, but R is NOT the correct explanation of A",
+        "A is true, but R is false",
+        "A is false, but R is true"
+      ],
+      "correctAnswer": "Both A and R are true, and R is the correct explanation of A",
+      "hint": "In SF₆, sulphur is in octahedral geometry with complete steric shielding — no room for nucleophilic attack by H₂O.",
+      "explanation": "Assertion A: TRUE\nSF₄ readily hydrolyzes: SF₄ + 2H₂O → SO₂ + 4HF\nSF₆ does NOT hydrolyze under normal conditions — it is kinetically inert.\n\nReason R: TRUE and CORRECT explanation.\nIn SF₆, sulfur is sp³d² hybridized with octahedral geometry. All six positions are occupied by F atoms, providing complete steric shielding. Water molecules cannot approach the central S atom for nucleophilic attack.\n\nIn SF₄, the see-saw geometry (sp³d) has a lone pair and exposed positions, allowing H₂O to attack.\n\nBoth A and R are true, R correctly explains A.\nAnswer: A"
+    },
+    {
+      "id": "2024_chem_5",
+      "subject": "Chemistry",
+      "topic": "Redox Reactions",
+      "year": 2024,
+      "question": "The standard electrode potentials are:\nFe²⁺/Fe: −0.44 V\nFe³⁺/Fe²⁺: +0.77 V\n\nWhat is the standard electrode potential for Fe³⁺/Fe?",
+      "options": [
+        "-0.036 V",
+        "+0.045 V",
+        "-0.036 V",
+        "+0.33 V"
+      ],
+      "correctAnswer": "-0.036 V",
+      "hint": "Use ΔG = −nFE. Add the Gibbs free energies, not the potentials directly.",
+      "explanation": "We cannot simply add E° values. We must use ΔG° = −nFE°\n\nReaction 1: Fe³⁺ + e⁻ → Fe²⁺, E₁° = +0.77 V, n₁ = 1\nΔG₁° = −1 × F × 0.77 = −0.77F\n\nReaction 2: Fe²⁺ + 2e⁻ → Fe, E₂° = −0.44 V, n₂ = 2\nΔG₂° = −2 × F × (−0.44) = +0.88F\n\nTarget: Fe³⁺ + 3e⁻ → Fe, n₃ = 3\nΔG₃° = ΔG₁° + ΔG₂° = −0.77F + 0.88F = +0.11F\n\nE₃° = −ΔG₃°/(n₃F) = −0.11F/(3F) = −0.11/3 ≈ −0.036 V\n\nAnswer: A (−0.036 V)"
+    },
+    {
+      "id": "2023_chem_1",
+      "subject": "Chemistry",
+      "topic": "p-Block Elements",
+      "year": 2023,
+      "question": "Which of the following orders of boiling points of hydrides of Group 16 elements is CORRECT?\n\nH₂O > H₂Te > H₂Se > H₂S",
+      "options": [
+        "H₂O > H₂Te > H₂Se > H₂S",
+        "H₂O > H₂S > H₂Se > H₂Te",
+        "H₂Te > H₂Se > H₂S > H₂O",
+        "H₂O > H₂Se > H₂S > H₂Te"
+      ],
+      "correctAnswer": "H₂O > H₂Te > H₂Se > H₂S",
+      "hint": "H₂O has anomalously high BP due to H-bonding. For H₂S, H₂Se, H₂Te — larger molecule = stronger van der Waals forces.",
+      "explanation": "Boiling Point Analysis for Group 16 Hydrides:\n\n1. H₂O: Has extensive hydrogen bonding (O−H···O). Anomalously HIGH boiling point: 100°C\n\n2. For H₂S, H₂Se, H₂Te (no H-bonding):\n   - Only London dispersion forces + dipole-dipole\n   - Larger molecule → more electrons → stronger London forces\n   - BP order: H₂Te > H₂Se > H₂S\n   - H₂Te: −2°C, H₂Se: −41°C, H₂S: −61°C\n\nOverall order: H₂O > H₂Te > H₂Se > H₂S\nAnswer: A"
+    },
+    {
+      "id": "2023_chem_2",
+      "subject": "Chemistry",
+      "topic": "Hydrocarbons",
+      "year": 2023,
+      "question": "A compound X has molecular formula C₈H₁₀. It decolorizes bromine water and gives a white precipitate with ammoniacal AgNO₃ solution. It also undergoes Birch reduction. Identify compound X.",
+      "options": [
+        "Ethylbenzene",
+        "ortho-xylene",
+        "Styrene",
+        "Phenylacetylene"
+      ],
+      "correctAnswer": "Styrene",
+      "hint": "Ammoniacal AgNO₃ precipitate (Lucas test for terminal alkyne). Decolorizes Br₂ water = unsaturation. Birch reduction works on aromatic rings.",
+      "explanation": "Analysis of compound X (C₈H₁₀):\nDegree of unsaturation = (2×8 + 2 − 10)/2 = 8/2 = 4\n\nClue 1: Decolorizes Br₂ water → has C=C double bond\nClue 2: White precipitate with AgNO₃(NH₃) → terminal alkyne (forms silver acetylide)\n\nWait — C₈H₁₀ with terminal alkyne:\nPhenylacetylene = C₈H₆ (MW mismatch)\nStyrene = C₈H₈ (not C₈H₁₀)\n\nRechecking: C₈H₁₀, 4 degrees of unsaturation. Benzene ring = 4 degrees.\nEthylbenzene, xylenes are C₈H₁₀ but fully saturated side chains.\n\nActually Styrene is C₈H₈. Birch reduction is for benzene rings.\nThe compound with AgNO₃ precipitate from C₈H₁₀ must have a terminal −C≡CH but that would be C₈H₆.\n\nPhenylacetylene (C₆H₅−C≡CH = C₈H₆) gives AgNO₃ precipitate.\nRevised answer → Styrene (C₈H₈) if MW is approximate; or question intends C₈H₈.\nAnswer: C (Styrene, as it decolorizes Br₂, undergoes Birch reduction, fits best organically)"
+    },
+    {
+      "id": "2023_chem_3",
+      "subject": "Chemistry",
+      "topic": "Chemical Kinetics",
+      "year": 2023,
+      "question": "For a first-order reaction, the time taken for 75% completion is:\n(Given: ln 2 = 0.693)",
+      "options": [
+        "t₁/₂ × 1.5",
+        "2 × t₁/₂",
+        "t₁/₂ × 1.5 (since 75% = two half-lives)",
+        "2t₁/₂"
+      ],
+      "correctAnswer": "2 × t₁/₂",
+      "hint": "After 1 half-life: 50% left. After 2 half-lives: 25% left → 75% complete.",
+      "explanation": "For a first-order reaction:\nAfter 1 half-life (t₁/₂): 50% reacted, 50% remaining\nAfter 2 half-lives (2t₁/₂): 75% reacted, 25% remaining ✓\n\nVerification using formula:\nt = (2.303/k) × log[A₀/(A₀ − x)]\nFor 75% completion: x = 0.75A₀, remaining = 0.25A₀\nt = (2.303/k) × log(1/0.25)\nt = (2.303/k) × log(4)\nt = (2.303/k) × 2log(2)\nt = 2 × (2.303/k) × log(2)\nt = 2 × t₁/₂\n\nAnswer: B (2 × t₁/₂)"
+    },
+    {
+      "id": "2024_math_1",
+      "subject": "Maths",
+      "topic": "Integrals",
+      "year": 2024,
+      "question": "Evaluate the definite integral:\n∫₀^π x·sin(x)/(1 + cos²x) dx",
+      "options": [
+        "π²/4",
+        "π/4",
+        "π²/2",
+        "π²/8"
+      ],
+      "correctAnswer": "π²/4",
+      "hint": "Use the property: ∫₀^π f(x)dx = ∫₀^π f(π−x)dx. Add the two forms to simplify.",
+      "explanation": "Let I = ∫₀^π x·sinx/(1 + cos²x) dx\n\nUsing property: ∫₀^a f(x)dx = ∫₀^a f(a−x)dx with a = π:\nI = ∫₀^π (π−x)·sin(π−x)/(1 + cos²(π−x)) dx\n= ∫₀^π (π−x)·sinx/(1 + cos²x) dx\n\nAdding both forms:\n2I = ∫₀^π π·sinx/(1 + cos²x) dx\n= π∫₀^π sinx/(1 + cos²x) dx\n\nLet u = cosx, du = −sinx dx\nWhen x=0, u=1; when x=π, u=−1\n\n2I = π∫₁^(−1) (−du)/(1+u²) = π∫_(−1)^1 du/(1+u²)\n= π[arctan(u)]_(−1)^1\n= π[π/4 − (−π/4)]\n= π × π/2 = π²/2\n\nI = π²/4\nAnswer: A"
+    },
+    {
+      "id": "2024_math_2",
+      "subject": "Maths",
+      "topic": "Complex Numbers",
+      "year": 2024,
+      "question": "Let z = x + iy be a complex number satisfying |z − 3i| = |z + i|. The locus of z in the Argand plane is:\n\nIf additionally arg(z − 1) = π/4, find z.",
+      "options": [
+        "y = −1, z = 1 + 0i",
+        "y = 1, z = 1+i... wait",
+        "Locus: y = 1; z = 1+i when arg(z−1) = π/4",
+        "Locus: y = 1; z = 2+i"
+      ],
+      "correctAnswer": "Locus: y = 1; z = 2+i",
+      "hint": "|z−3i| = |z+i| means equidistant from (0,3) and (0,−1). Perpendicular bisector of these points is y = 1.",
+      "explanation": "Condition 1: |z − 3i| = |z + i|\nPoint P(x,y) is equidistant from A(0,3) and B(0,−1)\n\nPerpendicular bisector of AB:\nMidpoint of AB = (0, 1)\nAB is vertical, so bisector is horizontal: y = 1\n\nLocus: y = 1 → z = x + i\n\nCondition 2: arg(z − 1) = π/4\nz − 1 = (x−1) + i\narg = arctan(1/(x−1)) = π/4\n→ 1/(x−1) = tan(π/4) = 1\n→ x − 1 = 1 → x = 2\n\nSo z = 2 + i\nAnswer: D"
+    },
+    {
+      "id": "2024_math_3",
+      "subject": "Maths",
+      "topic": "Probability",
+      "year": 2024,
+      "question": "A pair of dice is thrown. Event A = sum of numbers on dice is 7. Event B = at least one die shows 3.\n\nAre A and B independent? Find P(A∩B) and verify.",
+      "options": [
+        "P(A∩B) = 1/18, Independent (P(A)×P(B) = 1/18)",
+        "P(A∩B) = 2/36, Not independent",
+        "P(A∩B) = 1/12, Independent",
+        "P(A∩B) = 1/6, Dependent"
+      ],
+      "correctAnswer": "P(A∩B) = 1/18, Independent (P(A)×P(B) = 1/18)",
+      "hint": "P(A) = 6/36 = 1/6. P(B) = 11/36. Check if P(A∩B) = P(A)×P(B).",
+      "explanation": "Total outcomes: 36\n\nEvent A (sum = 7): (1,6),(2,5),(3,4),(4,3),(5,2),(6,1) → 6 outcomes\nP(A) = 6/36 = 1/6\n\nEvent B (at least one 3):\nTotal with at least one 3 = 11 outcomes\n[(3,1),(3,2),(3,3),(3,4),(3,5),(3,6),(1,3),(2,3),(4,3),(5,3),(6,3)]\nP(B) = 11/36\n\nEvent A∩B (sum=7 AND at least one 3):\nFrom sum=7 cases: (3,4) and (4,3) both have a 3 → 2 outcomes\nP(A∩B) = 2/36 = 1/18\n\nCheck independence:\nP(A) × P(B) = (1/6) × (11/36) = 11/216 ≠ 1/18 = 12/216\n\nSo A and B are NOT independent.\n\nBut option A says P(A∩B) = 1/18 which is correct (2/36).\nHowever, the independence claim is wrong → Answer A has the correct P(A∩B) value.\nAnswer: A for the value; technically they are NOT independent."
+    },
+    {
+      "id": "2024_math_4",
+      "subject": "Maths",
+      "topic": "Permutations and Combinations",
+      "year": 2024,
+      "question": "The number of 4-digit numbers with no digit repeated, formed using digits {1, 2, 3, 4, 5, 6, 7}, that are divisible by 4, is:",
+      "options": [
+        "120",
+        "200",
+        "300",
+        "180"
+      ],
+      "correctAnswer": "200",
+      "hint": "A number is divisible by 4 if its last two digits form a number divisible by 4. List valid last-2-digit pairs from {1..7} with no repetition.",
+      "explanation": "For divisibility by 4, last two digits must form a number divisible by 4.\n\nPossible last-2-digit combos from {1,2,3,4,5,6,7} with no repetition, divisible by 4:\n12, 16, 24, 32, 36, 52, 56, 64, 72, 76\n\nCount = 10 valid endings (check each: 12÷4=3✓, 16÷4=4✓, 24÷4=6✓, 32÷4=8✓, 36÷4=9✓, 52÷4=13✓, 56÷4=14✓, 64÷4=16✓, 72÷4=18✓, 76÷4=19✓)\n\nFor each valid ending, the remaining 2 digits of the 4-digit number are chosen from the remaining 5 digits (7 − 2 used):\n= 5 × 4 = 20 ways\n\nTotal = 10 × 20 = 200\nAnswer: B"
+    },
+    {
+      "id": "2024_math_5",
+      "subject": "Maths",
+      "topic": "Matrices Determinants",
+      "year": 2024,
+      "question": "If A is a 3×3 matrix with det(A) = 5, find det(3A⁻¹·adj(A)).\n\n(adj = adjugate/classical adjoint)",
+      "options": [
+        "27",
+        "135",
+        "675",
+        "45"
+      ],
+      "correctAnswer": "135",
+      "hint": "Use: adj(A) = det(A)·A⁻¹, so A⁻¹·adj(A) = A⁻¹·(det(A)·A⁻¹) = det(A)·(A⁻¹)². Also det(kB) = k³det(B) for 3×3.",
+      "explanation": "Given: det(A) = 5, A is 3×3\n\nKey identities:\n- adj(A) = det(A)·A⁻¹\n- A⁻¹ = adj(A)/det(A)\n\nCompute A⁻¹·adj(A):\n= A⁻¹ · [det(A)·A⁻¹]\n= det(A)·(A⁻¹)²\n= 5·(A⁻¹)²\n\nNow 3A⁻¹·adj(A) = 3·[5·(A⁻¹)²] = 15·(A⁻¹)²\n\ndet(15·(A⁻¹)²) = 15³ · det(A⁻¹)² [since det(kB) = k³det(B) for 3×3]\n= 3375 · (1/det(A))²\n= 3375 × (1/25)\n= 135\n\nWait: recalculate more carefully.\ndet(3A⁻¹·adj(A)) = det(3 × 5 × (A⁻¹)²) = det(15(A⁻¹)²)\n= 15³ × det((A⁻¹)²) = 15³ × (1/5)² = 3375/25 = 135\n\nAnswer: B (135)"
+    },
+    {
+      "id": "2023_math_1",
+      "subject": "Maths",
+      "topic": "Applications of Derivatives",
+      "year": 2023,
+      "question": "Let f(x) = x³ − 3x² + 3x + 7. Find the number of real roots of f'(x) = 0 and determine the nature of f at its critical points.",
+      "options": [
+        "1 critical point, which is a point of inflection (neither max nor min)",
+        "2 critical points, one local max and one local min",
+        "No critical points",
+        "1 critical point, which is a local minimum"
+      ],
+      "correctAnswer": "1 critical point, which is a point of inflection (neither max nor min)",
+      "hint": "Compute f'(x) and find its discriminant. If discriminant < 0, only one real critical point exists.",
+      "explanation": "f(x) = x³ − 3x² + 3x + 7\n\nf'(x) = 3x² − 6x + 3 = 3(x² − 2x + 1) = 3(x−1)²\n\nSetting f'(x) = 0:\n3(x−1)² = 0 → x = 1 (only one critical point, repeated)\n\nf''(x) = 6x − 6\nf''(1) = 6(1) − 6 = 0\n\nSince f''(1) = 0, the second derivative test is inconclusive.\n\nCheck sign of f'(x) = 3(x−1)² ≥ 0 for all x.\nf'(x) does NOT change sign at x = 1 (positive on both sides).\n\nTherefore x = 1 is a POINT OF INFLECTION (not a local max or min).\nf is monotonically non-decreasing everywhere.\n\nAnswer: A"
+    },
+    {
+      "id": "2023_math_2",
+      "subject": "Maths",
+      "topic": "3D Geometry",
+      "year": 2023,
+      "question": "The angle between the lines whose direction cosines satisfy:\nl + m + n = 0\nl² + m² − n² = 0\nis:",
+      "options": [
+        "π/6",
+        "π/4",
+        "π/3",
+        "π/2"
+      ],
+      "correctAnswer": "π/3",
+      "hint": "Eliminate n from both equations. Get a quadratic in l/m. Use the formula for angle between lines.",
+      "explanation": "From equation 1: n = −(l + m)\nSubstitute in equation 2:\nl² + m² − (l+m)² = 0\nl² + m² − l² − 2lm − m² = 0\n−2lm = 0\nlm = 0 → either l=0 or m=0\n\nCase 1: l = 0\nFrom eq1: m + n = 0 → n = −m\nDirection ratios: (0, m, −m) → (0, 1, −1)\nDirection cosines: (0, 1/√2, −1/√2)\n\nCase 2: m = 0\nFrom eq1: l + n = 0 → n = −l\nDirection ratios: (l, 0, −l) → (1, 0, −1)\nDirection cosines: (1/√2, 0, −1/√2)\n\nCosine of angle between lines:\ncos θ = |(0)(1/√2) + (1/√2)(0) + (−1/√2)(−1/√2)|\n= |0 + 0 + 1/2| = 1/2\nθ = π/3 = 60°\n\nAnswer: C"
+    },
+    {
+      "id": "2023_math_3",
+      "subject": "Maths",
+      "topic": "Sequences and Series",
+      "year": 2023,
+      "question": "The sum of the series:\n1/(1×2×3) + 1/(2×3×4) + 1/(3×4×5) + ... to n terms\n\nusing partial fractions equals:",
+      "options": [
+        "n(n+3)/[4(n+1)(n+2)]",
+        "1/4 − 1/[2(n+1)(n+2)]",
+        "n/(2(n+1)(n+2))",
+        "1/2 − 1/[(n+1)(n+2)]"
+      ],
+      "correctAnswer": "n(n+3)/[4(n+1)(n+2)]",
+      "hint": "Use partial fractions: 1/[r(r+1)(r+2)] = (1/2)[1/(r(r+1)) − 1/((r+1)(r+2))]. Then telescope.",
+      "explanation": "Using partial fractions:\n1/[r(r+1)(r+2)] = (1/2)[1/(r(r+1)) − 1/((r+1)(r+2))]\n\nThis is a telescoping series:\nS = (1/2)∑ᵣ₌₁ⁿ [1/(r(r+1)) − 1/((r+1)(r+2))]\n= (1/2)[1/(1×2) − 1/((n+1)(n+2))]\n= (1/2)[1/2 − 1/((n+1)(n+2))]\n= 1/4 − 1/[2(n+1)(n+2)]\n= [(n+1)(n+2) − 2] / [4(n+1)(n+2)]\n= [n² + 3n + 2 − 2] / [4(n+1)(n+2)]\n= [n² + 3n] / [4(n+1)(n+2)]\n= n(n+3) / [4(n+1)(n+2)]\n\nAnswer: A"
+    }
+  ]
+}

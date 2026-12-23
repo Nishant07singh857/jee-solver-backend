@@ -22,20 +22,22 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL_NAME = "llama-3.3-70b-versatile" 
 
 # ─── Firebase ─────────────────────────────────────────────────────────────────
-db = None
+# Credential sirf env se (FIREBASE_SERVICE_ACCOUNT_JSON ya repo ke bahar
+# GOOGLE_APPLICATION_CREDENTIALS). Fail closed: credential na mile/invalid
+# ho toh script band — chup-chaap bina Firebase ke aage nahi badhta.
+import sys
+
+from firebase_admin import firestore
+
+from app.core.firebase_init import FirebaseConfigError, init_firebase
+
 try:
-    import firebase_admin
-    from firebase_admin import credentials, firestore
-    try:
-        if not firebase_admin._apps:
-            cred = credentials.Certificate("serviceAccountKey.json")
-            firebase_admin.initialize_app(cred)
-        db = firestore.client()
-        print("✅ Firebase connected! Questions will be saved to App Database.", flush=True)
-    except Exception as e:
-        print(f"⚠️ No DB connection. Saving only locally. Error: {e}", flush=True)
-except Exception as e:
-    print(f"⚠️ No Firebase module. Saving only locally. Error: {e}", flush=True)
+    init_firebase()
+except FirebaseConfigError as e:
+    print(f"❌ Firebase configuration error: {e}", flush=True)
+    sys.exit(1)
+db = firestore.client()
+print("✅ Firebase connected! Questions will be saved to App Database.", flush=True)
 
 NTA_SYLLABUS = {
     "Physics": ["Kinematics", "Laws of Motion", "Rotational Motion", "Thermodynamics", "Electrostatics", "Magnetism", "Optics"],
