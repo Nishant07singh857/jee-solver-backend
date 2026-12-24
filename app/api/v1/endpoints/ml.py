@@ -8,25 +8,13 @@ from ``quizResults`` / ``userProgress`` (see
 invented numbers, and a user with no data gets an explicit empty state.
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
-from app.core.auth import require_same_uid
+from app.api.v1.endpoints.progress import _user_data
 from app.core.rate_limit import enforce_read_rate_limit
 from app.services import analytics_service
 
 router = APIRouter()
-
-
-def _user_data(user_id: str, current_user: dict):
-    uid = require_same_uid(current_user, user_id)
-    try:
-        return analytics_service.fetch_user_data(uid)
-    except analytics_service.AnalyticsUnavailable:
-        raise HTTPException(
-            status_code=503,
-            detail="Performance data is temporarily unavailable. "
-                   "Please try again later.",
-        ) from None
 
 
 @router.get("/performance-analysis/{user_id}")

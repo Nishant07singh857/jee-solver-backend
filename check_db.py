@@ -34,8 +34,8 @@ def get_counts():
         subjects = ["Physics", "Chemistry", "Maths"]
         
         for sub in subjects:
-            # Note: Subject small letters me ho sakta hai, isliye check karein
-            # Hamare code me hum lowercase save kar rahe the (physics, chemistry...)
+            # Subject values are stored capitalised (Physics/...),
+            # matching generate-quiz / generate_questions.py.
             query = db.collection('questions').where('subject', '==', sub).count()
             snap = query.get()
             count = snap[0][0].value

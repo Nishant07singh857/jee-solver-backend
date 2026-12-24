@@ -19,7 +19,7 @@ from conftest import USER1_TOKEN, USER2_TOKEN, auth_header
 USER1 = auth_header(USER1_TOKEN)
 USER2 = auth_header(USER2_TOKEN)
 
-ANSWER_FIELDS = ("answer_index", "correctAnswer", "explanation", "hint")
+ANSWER_FIELDS = ("answer_index", "correctAnswer", "explanation")  # hint is served (not the key)
 
 
 def _bank_entries(subject="Physics", year=2024):
@@ -57,7 +57,8 @@ def test_bank_quiz_serves_server_bank_without_answer_key(client, db):
     assert [q["id"] for q in body["questions"]] == [e["id"] for e in entries]
     for q in body["questions"]:
         assert set(q) == {
-            "id", "question", "options", "subject", "topic", "difficulty",
+            "id", "question", "options", "subject", "topic",
+            "difficulty", "hint",
         }
         for field in ANSWER_FIELDS:
             assert field not in q

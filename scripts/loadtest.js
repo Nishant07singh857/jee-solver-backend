@@ -13,7 +13,7 @@
 //
 // What this covers (the read-heavy paths a launch spike hits first):
 //   1. GET  /api/v1/health                  (public liveness)
-//   2. GET  /api/v1/questions/topics        (auth, no rate limiter)
+//   2. GET  /api/v1/questions/topics        (auth, read bucket)
 //   3. GET  /api/v1/users/leaderboard       (auth, read bucket 300/min/user)
 //   4. POST /api/v1/questions/chat          (auth, LLM bucket) — opt-in only
 //
@@ -41,6 +41,14 @@ import { check, sleep } from 'k6';
 import { Counter, Rate } from 'k6/metrics';
 
 const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
+// Production guard: load-testing a non-local target needs an
+// explicit ALLOW_REMOTE_TARGET=1 acknowledgement.
+if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(BASE_URL)
+    && __ENV.ALLOW_REMOTE_TARGET !== '1') {
+  throw new Error(
+    'Refusing non-local BASE_URL without ALLOW_REMOTE_TARGET=1: ' + BASE_URL
+  );
+}
 const INCLUDE_AI = __ENV.INCLUDE_AI === '1';
 const TOKENS = (__ENV.ID_TOKENS || __ENV.ID_TOKEN || '')
   .split(',')

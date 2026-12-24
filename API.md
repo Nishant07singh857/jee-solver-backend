@@ -23,9 +23,10 @@ fails if a live route is missing from it.
     cost 4 units (`LLM_RATE_LIMIT_HEAVY_WEIGHT`).
   - `write` — 120 / 60s (`WRITE_RATE_LIMIT_*`).
   - `read` — 300 / 60s (`READ_RATE_LIMIT_*`).
-  - Public routes (`/`, health, ready) are unlimited by design for
-    load-balancer probes; they do no external work (ready only with
-    `HEALTH_DEEP_CHECK=true`).
+  - Public routes (`/`, health, ready) need no token for
+    load-balancer probes; deep ready (`HEALTH_DEEP_CHECK=true`) is
+    result-cached (`READY_CACHE_SECONDS`, default 30) and per-IP
+    limited (60/min).
 - **Errors**: one envelope everywhere —
   `{"detail": ..., "code": ..., "requestId": ...}`.
   `detail` is a human-readable string, except 422 validation errors
@@ -37,9 +38,9 @@ fails if a live route is missing from it.
   `gateway_timeout`). `requestId` matches the `X-Request-ID`
   response header. 5xx `detail` is always the generic
   "Internal server error. Please try again later." — internal
-  exception text is logged server-side only. One legacy exception:
-  `POST /api/v1/users/mock-claim` returns `{detail, code:
-  "mock_claim_retired"}` without `requestId` (header still present).
+  exception text is logged server-side only. The retired
+  `POST /api/v1/users/mock-claim` uses the same envelope
+  (`{detail, code: "mock_claim_retired", requestId}`).
 - **Body caps**: JSON bodies ≤ 256 KB, any body ≤ 12 MB
   (`MAX_REQUEST_BODY_BYTES`) → 413. Image uploads are additionally
   type/size/pixel validated → 400/413.
@@ -51,9 +52,11 @@ fails if a live route is missing from it.
 - **Pagination/limits**: list-shaped responses are bounded —
   leaderboard `limit` 1–100 (default 20), notifications `limit`
   1–50 (default 20), assessment history capped server-side,
-  analytics reads capped at 1000 docs/collection, battle matchmake
-  scans the oldest 50 waiting rooms. There is no cursor pagination;
-  these are top-N/recent-N surfaces by design.
+  analytics reads capped at 1000 docs/collection (quizResults
+  newest first), battle matchmake scans the oldest 50 waiting
+  rooms (expiring stale ones and rescanning). Notifications use
+  cursor pagination (`cursor`/`nextCursor`); other lists are
+  top-N/recent-N by design.
 - Optional fields marked `?`; string length caps are enforced by
   pydantic (violations → 422).
 
@@ -64,19 +67,20 @@ fails if a live route is missing from it.
 | GET | `/` | none | — | — | `{message}` | — |
 | GET | `/api/v1/health` | none | — | — | `{status:"ok", message}` liveness, no external calls | — |
 | GET | `/api/v1/ready` | none | — | — | `{status:"ready", checks:{config:"ok"}}`; with `HEALTH_DEEP_CHECK=true` also firestore/redis/aiKeyConfigured check names only | 503 `{status:"not_ready", checks}` when a deep check fails |
-| GET | `/api/v1/metrics` | token | read | — | `{status:"ok", metrics:{requests, byStatusClass, byMethod, rateLimited, meanLatencyMs, uptimeSeconds, cache:{entries,hits,misses}}}` aggregate-only, per-instance, no paths/uids | 401, 429 |
+| GET | `/api/v1/metrics` | token (operator) | read | — | `{status:"ok", metrics:{requests, byStatusClass, byMethod, rateLimited, meanLatencyMs, p95LatencyMs, uptimeSeconds, cache:{entries,hits,misses}}}` aggregate-only, per-instance; requires an `admin` claim or `METRICS_ALLOWED_UIDS` | 401, 403 not operator, 429 |
 
 ## Questions & AI tutor (`/api/v1/questions`)
 
 | Method | Path | Auth | Bucket | Input | Output | Errors |
 |---|---|---|---|---|---|---|
 | GET | `/api/v1/questions/topics` | token | read | query `subject` ∈ Physics/Chemistry/Maths | `{subject, topics:[...]}`; `Cache-Control: private, max-age=3600` | 401, 422, 429 |
-| POST | `/api/v1/questions/generate-quiz` | token | llm (heavy) | `{subject, mode: quick\|topic\|full, topic?≤200}` | `{sessionId, subject, mode, total, expiresAtEpoch, questions:[{id,question,options[4],subject,topic,difficulty}], quizTitle, message}` — 5/10/30 questions, **no answer key** (server-side session), id never null, Firestore bank first (malformed rows filtered), AI fallback, new questions saved in a background task | 400 invalid topic, 422, 429, 502 AI unavailable/invalid, 503 storage unavailable |
-| POST | `/api/v1/questions/quiz-submit` | token | write | `{sessionId, answers:[{questionId, selectedIndex\|null}]}` | `{sessionId, alreadySubmitted, total, correct, incorrect, unattempted, score, maxScore, accuracy, results:[{questionId,subject,topic,selectedIndex,correctIndex,correctAnswer,isCorrect,hint,explanation}]}` — server-scored, key revealed only now, `userProgress` updated exactly once (repeat submit returns stored result) | 400 duplicate/unknown question/bad index, 404 unknown or other user's session, 410 expired, 422, 429 |
+| POST | `/api/v1/questions/generate-quiz` | token | llm (heavy) | `{subject, mode: quick\|topic\|full\|pyq\|coaching, topic?≤200}` (`pyq` needs topic `pyq_YYYY`, `coaching` needs `coaching_<Institute>`) | `{sessionId, subject, mode, total, expiresAtEpoch, questions:[{id,question,options[4],subject,topic,difficulty,hint}], quizTitle, message}` — 5/10/30 questions, **no answer key** (server-side session), id never null, reviewed Firestore pool first (AI-generated rows stay quarantined until approved), AI fallback; pyq/coaching are AI-generated *style* questions, labelled as such, never real papers (real bank = bank-quiz) | 400 invalid topic, 422, 429, 502 AI unavailable/invalid, 503 storage unavailable |
+| POST | `/api/v1/questions/quiz-submit` | token | write | `{sessionId, answers:[{questionId, selectedIndex\|null}]}` | `{sessionId, alreadySubmitted, total, correct, incorrect, unattempted, score, maxScore, accuracy, results:[{questionId,subject,topic,selectedIndex,correctIndex,correctAnswer,isCorrect,hint,explanation}]}` — server-scored, key revealed only now, `userProgress` + server-written `quizResults` updated exactly once (repeat submit returns stored result); clients cannot create quizResults (rules) | 400 duplicate/unknown question/bad index, 404 unknown or other user's session, 410 expired, 422, 429 |
+| POST | `/api/v1/questions/offline-result` | token | write | `{attemptId, answers:[{questionId, selectedIndex\|null}] (1-30, built-in bank ids only), timeSpentSeconds?}` | `{alreadyRecorded, total, correct, accuracy, source:"offline"}` — offline/local bank history: server re-scores against its bank and writes `quizResults` exactly once per attemptId (clients cannot create quizResults); no coins, no userProgress counters | 400 unknown/duplicate question/bad index, 409 attempt id reused, 422, 429, 503 storage unavailable |
 | POST | `/api/v1/questions/bank-quiz` | token | write | `{subject, year}` (strict int) | Same shape as generate-quiz with `mode:"json"` — built-in PYQ bank (`app/data/mock_question_bank.json`, 29 reviewed questions) served as a server-side session, **no answer key**; score via quiz-submit so `userProgress` is server-verified. Client cannot supply questions/answers (extra fields 422) | 401, 404 no bank questions for subject+year, 422, 429, 503 storage/bank unavailable |
-| POST | `/api/v1/questions/generate-explanation` | token | llm_light (own budget, default 90/600s) | `{question≤5000, options?≤10×1000, correctAnswer?≤2000, userAnswer?≤2000}` | `{explanation}`; empty question or AI failure returns an explanatory string with 200 (legacy contract) | 401, 422, 429 |
+| POST | `/api/v1/questions/generate-explanation` | token | llm_light (own budget, default 90/600s) | `{question≤5000, options?≤10×1000, correctAnswer?≤2000, userAnswer?≤2000}` | `{explanation}` | 400 empty question, 401, 422, 429, 502/503/504 AI failure |
 | POST | `/api/v1/questions/record-progress` | token | write | `{questionId≤200, selectedIndex?, isCorrect? (ignored), isBookmarked?=false, subject?, topic?}` | Without `selectedIndex`: bookmark-only, no attempt recorded. With it: server-verified against the question bank, once per (user, question). `{status:"success", message, data:{questionId,isCorrect,isBookmarked,subject,topic,progressRecorded,alreadyRecorded}}` | 400 invalid topic / unverifiable question / bad index, 422, 429, 503 storage unavailable |
-| POST | `/api/v1/questions/chat` | token | llm | `{doubt?≤2000, question?≤5000, correctAnswer?≤2000, options?≤10}` | `{reply}`; empty doubt/AI failure returns a fallback reply with 200 | 401, 422, 429 |
+| POST | `/api/v1/questions/chat` | token | llm | `{doubt?≤2000, question?≤5000, correctAnswer?≤2000, options?≤10}` | `{reply}` | 400 empty doubt, 401, 422, 429, 502/503/504 AI failure |
 
 ## Image AI
 
@@ -91,8 +95,24 @@ fails if a live route is missing from it.
 | Method | Path | Auth | Bucket | Input | Output | Errors |
 |---|---|---|---|---|---|---|
 | POST | `/api/v1/mentor/ask` | token | llm | `{query 1–2000, uid?}` | `{response}` (Hinglish, markdown stripped) | 403 uid mismatch, 422, 429, 502/503 AI unavailable (generic 5xx detail) |
-| POST | `/api/v1/rag/generate-mock-test` | token | llm (heavy) | `{subject, chapter (topic-shaped ≤100), num_questions?=5 (1–20)}` | `{success, sessionId, subject, chapter, total, expiresAtEpoch, ncert_grounded, questions:[{id,question,options[4],subject,topic,difficulty}]}` — **no answer key**; score via `POST /api/v1/questions/quiz-submit` | 422, 429, 500, 502 invalid AI response |
-| POST | `/api/v1/rag/generate-flashcards` | token | llm | `{subject, topic (topic-shaped ≤100), count?=5 (1–20)}` | `{success, subject, topic, ncert_grounded, flashcards:[{front,back,category}]}` | 422, 429, 500, 502 |
+| POST | `/api/v1/rag/generate-mock-test` | token | llm (heavy) | `{subject, chapter (topic-shaped ≤100), num_questions?=5 (3–10)}` | `{success, sessionId, subject, chapter, total, expiresAtEpoch, ncert_grounded, questions:[{id,question,options[4],subject,topic,difficulty}]}` — **no answer key**; score via `POST /api/v1/questions/quiz-submit` | 422, 429, 500, 502 invalid AI response |
+| POST | `/api/v1/rag/generate-flashcards` | token | llm | `{subject, topic (topic-shaped ≤100), count?=5 (3–10)}` | `{success, subject, topic, ncert_grounded, flashcards:[{front,back,category}]}` | 422, 429, 500, 502 |
+
+## API-only surfaces (frontend wiring pending)
+
+These endpoints are live, tested and server-verified, but the
+current frontend does not call them yet (final-sweep dead-surface
+finding). They are retained deliberately — progress/ml now read the
+server-written `quizResults`, record-progress verifies built-in
+bank ids, generate-explanation/chat return honest errors,
+update-coins is the legacy battle-claim path (battle finish already
+awards; claim is idempotent), and GET battle is the refresh-recovery
+read. Final-sweep decision: these stay API-only for now — the
+frontend progress/dashboard/results pages read the same
+server-written `quizResults`/`userProgress` from Firestore directly
+(owner-read rules), so no feature depends on wiring these; they
+remain the tested server surface for future clients. Metrics is
+operator-only (403 for students) and the frontend never calls it.
 
 ## Progress & performance analytics
 
@@ -117,10 +137,10 @@ token uid.
 | POST | `/api/v1/users/session/sync` | token | write | `{uid?}` (body optional) | `{success, exists, jeeCoins, unlocked_items, selectedAvatar, streak, battleWins, legacyCoinsMerged}` — server balance; legacy coins merged once | 403, 422, 429, 500 |
 | POST | `/api/v1/users/update-coins` | token | write | `{uid?, amount?, reason?="battle"≤32, battleId?≤128}` | `{success, alreadyClaimed, newBalance, amountAwarded, reason, battleId}` — server-defined battle award, once per finished server-scored battle | 400 unknown/mismatched reason or amount, battle not finished/not server-scored; 403 not a participant; 404 battle; 422; 429; 500 |
 | GET | `/api/v1/users/store/catalog` | token | read | — | `{success, jeeCoins, unlocked_items, selectedAvatar, items:[{item_id,name,description,price,status:available\|coming_soon,kind,unlocked}]}` | 401, 429, 500 |
-| POST | `/api/v1/users/store/purchase` | token | write | `{uid?, item_id≤64}` | `{success, alreadyUnlocked, item_id, price, status, newBalance}` | 400 unknown item / coming soon / insufficient coins, 403, 409 concurrent change, 422, 429, 500 |
-| POST | `/api/v1/users/profile/avatar` | token | write | `{uid?, avatar_id?≤64}` | `{success, selectedAvatar}` | 400 unknown avatar, 403 locked avatar or uid mismatch, 422, 429, 500 |
+| POST | `/api/v1/users/store/purchase` | token | write | `{uid?, item_id≤64}` | `{success, alreadyUnlocked, item_id, price, status, newBalance}` | 400 unknown item / insufficient coins, 403, 409 coming soon, 422, 429, 500 |
+| POST | `/api/v1/users/profile/avatar` | token | write | `{uid?, avatar_id?≤64}` | `{success, selectedAvatar, unlocked_items}` | 400 unknown avatar, 403 locked avatar or uid mismatch, 422, 429, 500 |
 | POST | `/api/v1/users/update-streak` | token | write | query `uid?≤128` | `{streak, bonus, dailyCoins, newBalance}` (+`message:"Already counted today"` on repeat) | 403, 422, 429, 500 |
-| POST | `/api/v1/users/save-memory` | token | llm | `{uid?, topic 1–200, context?≤2000}` | `{success:true, memory}` — sanitised, merged AI memory | 400 topic not study-shaped, 403, 422, 429, 500 |
+| POST | `/api/v1/users/save-memory` | token | llm | `{uid?, topic 1–2000 (trimmed to 200 server-side), context?≤4000 (trimmed to 2000)}` | `{success:true, memory}` — sanitised, merged AI memory; long voice queries are trimmed, not rejected | 400 topic not study-shaped, 403, 422, 429, 500 |
 | GET | `/api/v1/users/leaderboard` | token | read | query `limit?=20 (1–100)` | `{leaderboard:[{rank,name,coins,streak,battleWins,isCurrentUser}]}` — other uids never returned; raw rows TTL-cached (see Caching) | 401, 422, 429, 500 |
 
 ## Users: mock test (server-scored)
@@ -157,9 +177,9 @@ and is never returned before both players answer.
 
 | Method | Path | Auth | Bucket | Input | Output | Errors |
 |---|---|---|---|---|---|---|
-| POST | `/api/v1/users/battle/matchmake` | token | write | `{uid?}` (body optional) | battle state — joins oldest fresh waiting room (scan bounded to 50) or opens one; re-call while waiting returns own room | 403, 422, 429, 500 |
-| GET | `/api/v1/users/battle/{battle_id}` | token | read | path battle id | battle state; lazily advances a due battle | 403 not a participant, 404, 429, 500 |
-| POST | `/api/v1/users/battle/{battle_id}/answer` | token | write | `{uid?, questionIndex 0–20, selectedIndex? 0–10 (null = pass)}` | `{success, alreadyAnswered, points, isCorrect, bothAnswered, correctIndex\|null, battle}` — answer locked once per question | 400 invalid option, 403, 404, 409 not in play / question closed / already locked differently, 410 time up, 422, 429, 500 |
+| POST | `/api/v1/users/battle/matchmake` | token | write | `{uid?}` (body optional) | battle state — joins oldest fresh waiting room (bounded scan, stale rooms expired + rescan) or opens one; per-user claim prevents concurrent duplicate rooms; re-call while waiting/playing returns own battle | 403, 422, 429, 500 |
+| GET | `/api/v1/users/battle/{battle_id}` | token | read | path battle id | battle state; lazily advances a due battle | 404 missing or not a participant (indistinguishable), 429, 500 |
+| POST | `/api/v1/users/battle/{battle_id}/answer` | token | write | `{uid?, questionIndex 0–20, selectedIndex? 0–10 (null = pass)}` | `{success, alreadyAnswered, points\|null, isCorrect\|null, bothAnswered, correctIndex\|null, battle}` — answer locked once per question; points/isCorrect/score stay hidden until both players lock (reveal) | 400 invalid option, 403, 404, 409 not in play / question closed / already locked differently, 410 time up, 422, 429, 500 |
 | POST | `/api/v1/users/battle/{battle_id}/advance` | token | write | `{uid?}` (body optional) | battle state after advancing/finishing if due (idempotent) | 403, 404, 422, 429, 500 |
 | POST | `/api/v1/users/battle/{battle_id}/leave` | token | write | `{uid?}` (body optional) | battle state — cancels own waiting room or forfeits a playing battle (opponent wins, coins awarded once) | 403, 404, 422, 429, 500 |
 
@@ -169,7 +189,8 @@ and is never returned before both players answer.
 |---|---|---|---|---|---|---|
 | GET | `/api/v1/users/notification-preferences` | token | read | — | `{success, preferences:{emailReminders,pushReminders,weeklyReport}}` | 401, 429, 500 |
 | PUT | `/api/v1/users/notification-preferences` | token | write | `{uid?, emailReminders?, pushReminders?, weeklyReport?}` strict booleans, unknown fields rejected; at least one preference required | `{success, preferences:{...}}` | 400 nothing to update, 403, 422, 429, 500 |
-| GET | `/api/v1/users/notifications` | token | read | query `limit?=20 (1–50)` | `{success, notifications:[{id,type,title,body,link,read,createdAtEpoch,deliveryStatus,channels}], unreadCount (capped 100)}` own only, newest first | 401, 422, 429, 500 |
+| GET | `/api/v1/users/notifications` | token | read | query `limit?=20 (1–50)`, `cursor?` (previous `nextCursor`) | `{success, notifications:[{id,type,title,body,link,read,createdAtEpoch,deliveryStatus,channels}], unreadCount (capped 100), nextCursor}` own only, newest first | 401, 422, 429, 500 |
+| POST | `/api/v1/users/notifications/read-all` | token | write | — | `{success, markedRead}` (bounded batch of 100 own unread) | 401, 429, 500 |
 | POST | `/api/v1/users/notifications/{notification_id}/read` | token | write | path notification id | `{success, id, read:true, alreadyRead}` | 404 missing or someone else's (indistinguishable), 429, 500 |
 
 ## Scaling notes (L21)
@@ -181,8 +202,8 @@ and is never returned before both players answer.
 - Heavy work still inside the request: AI generation (bounded by
   the llm bucket + timeouts) and analytics aggregation (bounded
   reads). If either outgrows request latency, move it behind a job
-  queue/worker (the notification outbox retry in
-  `app/services/notification_service.py` is the existing pattern
-  waiting for a worker/cron) rather than raising timeouts.
+  queue/worker (`scripts/notification_worker.py --once` runs the notification
+  outbox retry + optional reminder/weekly creators on an operator
+  schedule) rather than raising timeouts.
 - Rate limits and the leaderboard cache are per-instance without
   `REDIS_URL`; set it before running more than one instance.

@@ -7,7 +7,7 @@ import time
 import uuid
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -55,7 +55,7 @@ for _handler in logging.getLogger().handlers:
 # Fail fast on misconfiguration (bad CORS, typo'd limits, ...) before
 # touching Firebase or serving traffic. Messages name variables only,
 # never values.
-APP_ENV = validate_environment()
+validate_environment()
 
 # Env-gated error tracking: bina SENTRY_DSN ke no-op (SDK import hi
 # nahi hota); DSN ho toh PII-scrubbed Sentry (app/core/error_tracking).
@@ -184,7 +184,10 @@ _metrics = {
     "by_method": {},
     "rate_limited": 0,
     "latency_ms_total": 0.0,
+    # Bounded ring of recent latencies for p95 (M5); fixed size.
+    "latency_ring": [],
 }
+_LATENCY_RING_MAX = 1000
 
 
 def _record_metric(method: str, status: int, latency_ms: float) -> None:
@@ -195,13 +198,22 @@ def _record_metric(method: str, status: int, latency_ms: float) -> None:
         status_class = f"{status // 100}xx"
         if status_class in _metrics["by_status_class"]:
             _metrics["by_status_class"][status_class] += 1
-        method = (method or "-").upper()[:10]
+        # Cap the key space: arbitrary client method strings must not
+        # grow this dict without bound.
+        method = (method or "-").upper()
+        if method not in ("GET", "HEAD", "POST", "PUT", "PATCH",
+                          "DELETE", "OPTIONS"):
+            method = "OTHER"
         _metrics["by_method"][method] = (
             _metrics["by_method"].get(method, 0) + 1
         )
         if status == 429:
             _metrics["rate_limited"] += 1
         _metrics["latency_ms_total"] += latency_ms
+        ring = _metrics["latency_ring"]
+        ring.append(latency_ms)
+        if len(ring) > _LATENCY_RING_MAX:
+            del ring[: len(ring) - _LATENCY_RING_MAX]
 
 
 def _body_limit(headers: dict) -> int:
@@ -252,6 +264,26 @@ def _json_depth_exceeded(body: bytes) -> bool:
         elif byte in (0x7D, 0x5D):  # } ]
             depth = max(0, depth - 1)
     return False
+
+
+def _safe_path(path: str) -> str:
+    """Redact id-like path segments before logging (M5 privacy).
+
+    Battle/notification/user ids in paths must not land in logs;
+    route shape is kept for debugging.
+    """
+    parts = []
+    for segment in (path or "").split("/"):
+        if (
+            segment.startswith(("n_", "q_", "qr_"))
+            or re.fullmatch(r"[0-9a-f]{16,}", segment)
+            or (len(segment) >= 12 and any(c.isdigit() for c in segment)
+                and "-" in segment)
+        ):
+            parts.append("{id}")
+        else:
+            parts.append(segment)
+    return "/".join(parts)
 
 
 class SecurityMiddleware:
@@ -331,6 +363,31 @@ class SecurityMiddleware:
             await send(message)
 
         limit = _body_limit(headers)
+        # Early reject (M4): a declared Content-Length over the cap
+        # is refused before reading a single body byte.
+        declared = headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            body = json.dumps({
+                "detail": "Request body too large.",
+                "code": "payload_too_large",
+                "requestId": request_id,
+            }).encode()
+            await send_with_headers({
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body})
+            _record_metric(
+                scope.get("method", "-"), 413,
+                (time.monotonic() - started) * 1000,
+            )
+            end_charge_tracking(charge_token)
+            _request_id_var.reset(token)
+            return
         # Pre-read the body (bounded by limit+1): Starlette turns a
         # receive-side exception into a 400, so enforce the cap here
         # and answer a clean 413 without invoking the app. Buffering
@@ -410,7 +467,7 @@ class SecurityMiddleware:
             )
             logger.info(
                 "%s %s -> %s in %.0fms",
-                scope.get("method", "-"), scope.get("path", "-"),
+                scope.get("method", "-"), _safe_path(scope.get("path", "-")),
                 status_holder["status"] or "-",
                 latency_ms,
             )
@@ -422,8 +479,6 @@ class SecurityMiddleware:
                 refund_llm_charges()
             end_charge_tracking(charge_token)
             _request_id_var.reset(token)
-
-
 
 app.add_middleware(SecurityMiddleware)
 
@@ -552,7 +607,7 @@ def health_check():
 
 
 @app.get("/api/v1/metrics")
-def metrics(current_user: dict = Depends(enforce_read_rate_limit)):
+def metrics(request: Request, current_user: dict = Depends(enforce_read_rate_limit)):
     """Aggregate-only operational signal (L19).
 
     Authenticated + read-rate-limited, and deliberately boring:
@@ -563,8 +618,29 @@ def metrics(current_user: dict = Depends(enforce_read_rate_limit)):
     scrape /health + /ready and treat this as a sanity signal, not
     the source of truth -- Sentry (SENTRY_DSN) covers errors.
     """
+    # Operator-only (M5): aggregate or not, traffic/429/latency is
+    # operational data, not for every signed-in student. Access via
+    # an ``admin`` custom claim or METRICS_ALLOWED_UIDS (comma list).
+    allowed_uids = {
+        uid.strip()
+        for uid in os.getenv("METRICS_ALLOWED_UIDS", "").split(",")
+        if uid.strip()
+    }
+    if current_user.get("admin") is not True and \
+            current_user.get("uid") not in allowed_uids:
+        from fastapi import HTTPException as _HTTPException
+
+        raise _HTTPException(
+            status_code=403,
+            detail="Metrics are restricted to operators.",
+        )
     with _metrics_lock:
         requests = _metrics["requests"]
+        ring = sorted(_metrics["latency_ring"])
+        p95 = (
+            round(ring[min(len(ring) - 1, int(len(ring) * 0.95))], 1)
+            if ring else 0.0
+        )
         snapshot = {
             "requests": requests,
             "byStatusClass": dict(_metrics["by_status_class"]),
@@ -574,30 +650,78 @@ def metrics(current_user: dict = Depends(enforce_read_rate_limit)):
                 round(_metrics["latency_ms_total"] / requests, 1)
                 if requests else 0.0
             ),
+            "p95LatencyMs": p95,
         }
     snapshot["uptimeSeconds"] = int(time.monotonic() - _metrics_started)
     snapshot["cache"] = cache_stats()
     return {"status": "ok", "metrics": snapshot}
 
 
+# Deep-readiness result cache + per-IP limit (sweep M1): the deep
+# check costs a Firestore read + Redis ping, so unauthenticated
+# callers must not be able to trigger it per request.
+_ready_cache = {"at": 0.0, "status": 200, "body": None}
+_ready_lock = threading.Lock()
+_ready_hits: dict = {}
+
+
+def _ready_rate_limited(ip: str) -> bool:
+    now = time.monotonic()
+    with _ready_lock:
+        hits = [t for t in _ready_hits.get(ip, []) if now - t < 60]
+        hits.append(now)
+        _ready_hits[ip] = hits[-61:]
+        if len(_ready_hits) > 10000:
+            _ready_hits.clear()
+            _ready_hits[ip] = hits
+        return len(hits) > 60
+
+
 @app.api_route("/api/v1/ready", methods=["GET", "HEAD"])
-def readiness_check():
+def readiness_check(request: Request):
     """Readiness probe (P3 final integration).
 
     Default mein shallow hai: process up hai aur config validate ho
     chuka hai, isliye ready — koi external call nahi. Operator
     ``HEALTH_DEEP_CHECK=true`` set kare tabhi deep checks chalte
     hain (Firestore read, REDIS_URL ho toh Redis ping, AI key
-    maujood hai ya nahi sirf boolean). Response mein sirf check ke
-    naam aur ok/error jaata hai — exception detail, URL ya secret
-    kabhi nahi. Deep check fail ho toh 503, taaki platform traffic
-    rok sake; liveness (/health) isse alag rehta hai.
+    maujood hai ya nahi sirf boolean). Deep result
+    ``READY_CACHE_SECONDS`` (default 30) cache hota hai aur per-IP
+    60/min limit hai, taaki unauthenticated abuse external calls
+    na karwa sake. Response mein sirf check ke naam aur ok/error
+    jaata hai — exception detail, URL ya secret kabhi nahi.
     """
+    from app.core.ip_throttle import client_ip
+
+    if _ready_rate_limited(client_ip(request)):
+        return JSONResponse(
+            status_code=429,
+            content={"status": "rate_limited", "checks": {}},
+            headers={"Retry-After": "60"},
+        )
     deep = os.getenv("HEALTH_DEEP_CHECK", "").strip().lower() in (
         "1", "true", "yes",
     )
     if not deep:
         return {"status": "ready", "checks": {"config": "ok"}}
+    try:
+        cache_seconds = max(
+            0, min(int(os.getenv("READY_CACHE_SECONDS", "30")), 300)
+        )
+    except ValueError:
+        cache_seconds = 30
+    now = time.monotonic()
+    with _ready_lock:
+        cached = dict(_ready_cache)
+    if (
+        cached["body"] is not None
+        and now - cached["at"] < cache_seconds
+    ):
+        if cached["status"] != 200:
+            return JSONResponse(
+                status_code=cached["status"], content=cached["body"]
+            )
+        return cached["body"]
     checks = {"config": "ok"}
     ok = True
     try:
@@ -616,7 +740,10 @@ def readiness_check():
             client = redis.Redis.from_url(
                 redis_url, socket_connect_timeout=2, socket_timeout=2
             )
-            client.ping()
+            try:
+                client.ping()
+            finally:
+                client.close()
             checks["redis"] = "ok"
         except Exception:
             checks["redis"] = "error"
@@ -625,9 +752,13 @@ def readiness_check():
     checks["aiKeyConfigured"] = (
         "ok" if os.getenv("GEMINI_API_KEY", "").strip() else "missing"
     )
+    body = {
+        "status": "ready" if ok else "not_ready",
+        "checks": checks,
+    }
+    status = 200 if ok else 503
+    with _ready_lock:
+        _ready_cache.update({"at": now, "status": status, "body": body})
     if not ok:
-        return JSONResponse(
-            status_code=503,
-            content={"status": "not_ready", "checks": checks},
-        )
-    return {"status": "ready", "checks": checks}
+        return JSONResponse(status_code=503, content=body)
+    return body

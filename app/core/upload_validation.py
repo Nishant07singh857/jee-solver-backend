@@ -33,7 +33,9 @@ DEFAULT_MAX_IMAGE_PIXELS = 25_000_000
 _CHUNK_SIZE = 64 * 1024
 
 # Formats the Gemini vision endpoints accept and Pillow can verify.
-ALLOWED_IMAGE_FORMATS = frozenset({"JPEG", "PNG", "WEBP", "GIF", "BMP"})
+# BMP/GIF dropped (sweep M16): product promise is photo
+# uploads (JPEG/PNG/WebP); GIF/BMP only widened decode surface.
+ALLOWED_IMAGE_FORMATS = frozenset({"JPEG", "PNG", "WEBP"})
 
 
 def max_upload_bytes() -> int:
@@ -100,7 +102,16 @@ async def read_validated_image(file: UploadFile) -> Image.Image:
         raise HTTPException(status_code=400, detail="No image file was provided.")
 
     data = b"".join(chunks)
-    Image.MAX_IMAGE_PIXELS = max_image_pixels()
+    # Decode/verify/rebuild is synchronous CPU work: run it in the
+    # threadpool so it cannot stall the event loop (M16). No global
+    # Image.MAX_IMAGE_PIXELS mutation (race-prone): the explicit
+    # width*height checks below enforce the pixel cap.
+    from fastapi.concurrency import run_in_threadpool
+
+    return await run_in_threadpool(_decode_validated, data)
+
+
+def _decode_validated(data: bytes) -> Image.Image:
     try:
         # First pass: verify structure/integrity without trusting the
         # client-supplied content type or filename.
@@ -110,7 +121,7 @@ async def read_validated_image(file: UploadFile) -> Image.Image:
             if detected_format not in ALLOWED_IMAGE_FORMATS:
                 raise HTTPException(
                     status_code=400,
-                    detail="Unsupported image format. Please upload a JPEG, PNG, WebP, GIF or BMP image.",
+                    detail="Unsupported image format. Please upload a JPEG, PNG or WebP image.",
                 )
             if width <= 0 or height <= 0 or width * height > max_image_pixels():
                 raise HTTPException(

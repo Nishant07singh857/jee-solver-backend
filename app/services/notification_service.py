@@ -14,10 +14,11 @@ override it into spam):
   all, the unsubscribe), delivered by email, plus push only when
   ``pushReminders`` is also on.
 
-Defaults: all three preferences default ON (reminders and the weekly
-report are the point of the feature); the user can turn each off in
-Profile -> Notification preferences, and every creation re-reads the
-stored preferences, so opting out takes effect on the next event.
+Defaults: email/push/weekly are opt-IN (sweep M15 consent): a user
+who never chose gets in-app notifications only, never email/push.
+The user opts in via Profile -> Notification preferences, and every
+creation re-reads the stored preferences, so opting out takes
+effect on the next event.
 
 Outbox pattern: the notification record is written FIRST (that is
 what the in-app bell reads), with a per-channel delivery status.
@@ -40,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from datetime import datetime, timedelta, timezone
 import os
 import time
 import uuid
@@ -50,10 +52,12 @@ from firebase_admin import firestore
 logger = logging.getLogger(__name__)
 
 DEFAULT_PREFERENCES = {
-    "emailReminders": True,
-    "pushReminders": True,
-    "weeklyReport": True,
+    "emailReminders": False,
+    "pushReminders": False,
+    "weeklyReport": False,
 }
+# Records carry expiresAt for an optional Firestore TTL policy.
+NOTIFICATION_TTL_SECONDS = 180 * 24 * 3600
 
 # event_type -> category. Categories drive the channel policy above.
 EVENT_CATEGORIES = {
@@ -226,7 +230,12 @@ def create_notification(
     if not body or len(body) > MAX_BODY_LENGTH:
         raise ValueError("invalid notification body")
     if link is not None and (
-        not link.startswith("/") or link.startswith("//") or len(link) > 200
+        not link.startswith("/")
+        or link.startswith("//")
+        or "\\" in link
+        or "%5c" in link.lower()
+        or any(ord(c) < 32 for c in link)
+        or len(link) > 200
     ):
         raise ValueError("notification link must be an internal path")
     if idempotency_key is not None and (
@@ -238,8 +247,7 @@ def create_notification(
     intended = _channels_for(event_type, prefs, push)
     if intended is None:
         logger.info(
-            "notification skipped for uid=%s type=%s: preferences off",
-            uid, event_type,
+            "notification skipped type=%s: preferences off", event_type
         )
         return {"created": False, "skipped": True, "id": None,
                 "deliveryStatus": None}
@@ -262,6 +270,7 @@ def create_notification(
         "read": False,
         "readAtEpoch": None,
         "createdAtEpoch": int(time.time()),
+        "expiresAt": datetime.now(timezone.utc) + timedelta(seconds=NOTIFICATION_TTL_SECONDS),
         "idempotencyKey": idempotency_key,
         "channels": channels,
         "deliveryStatus": _delivery_status(channels),
@@ -308,17 +317,19 @@ def notify_safely(db, uid: str, event_type: str, title: str, body: str,
         create_notification(db, uid, event_type, title, body, **kwargs)
     except Exception:
         logger.exception(
-            "notification creation failed uid=%s type=%s", uid, event_type
+            "notification creation failed type=%s", event_type
         )
 
 
 def retry_pending_notifications(db, limit: int = 50) -> dict:
-    """Outbox retry pass for a future worker/cron (none runs yet).
+    """Outbox retry pass, run by scripts/notification_worker.py.
 
-    Picks up records whose delivery is ``pending``/``failed`` (and
-    ``not_configured`` once a provider env appears), respects the
-    per-channel backoff and attempt cap, and re-runs the adapter.
-    Without a provider this is a no-op that leaves statuses honest.
+    Oldest first (createdAtEpoch ASC) so old records cannot starve
+    behind new ones, and each record is claimed with a lease
+    (claimUntilEpoch + claimToken, transactional check-and-set) so
+    concurrent workers cannot double-send (sweep M15). Respects the
+    per-channel backoff and attempt cap. Without a provider this
+    leaves statuses honest (not_configured).
     """
     limit = max(1, min(int(limit), 200))
     now = int(time.time())
@@ -327,12 +338,17 @@ def retry_pending_notifications(db, limit: int = 50) -> dict:
         for snap in (
             db.collection("notifications")
             .where("deliveryStatus", "==", status)
+            .order_by("createdAtEpoch")
             .limit(limit)
             .stream()
         ):
             candidates[snap.id] = snap.to_dict() or {}
+    ordered = sorted(
+        candidates.items(),
+        key=lambda kv: kv[1].get("createdAtEpoch") or 0,
+    )[:limit]
     retried = 0
-    for notification_id, record in list(candidates.items())[:limit]:
+    for notification_id, record in ordered:
         channels = record.get("channels") or {}
         due = any(
             state.get("status") in ("pending", "failed", "not_configured")
@@ -343,6 +359,91 @@ def retry_pending_notifications(db, limit: int = 50) -> dict:
         )
         if not due:
             continue
-        _attempt_delivery(db, notification_id, record)
+        # Claim lease: only the worker that wins this transaction
+        # attempts delivery for this record.
+        ref = db.collection("notifications").document(notification_id)
+        claim_token = uuid.uuid4().hex
+
+        @firestore.transactional
+        def _claim(transaction, ref=ref, token=claim_token):
+            doc = transaction.get(ref)
+            data = (doc.to_dict() or {}) if doc.exists else {}
+            if not doc.exists:
+                return None
+            claim_until = data.get("claimUntilEpoch") or 0
+            if isinstance(claim_until, (int, float)) and claim_until > now:
+                return None  # another worker holds the lease
+            transaction.set(
+                ref,
+                {"claimUntilEpoch": now + 300, "claimToken": token},
+                merge=True,
+            )
+            return data
+
+        claimed = _claim(db.transaction())
+        if claimed is None:
+            continue
+        try:
+            _attempt_delivery(db, notification_id, claimed)
+        finally:
+            ref.set(
+                {"claimUntilEpoch": None, "claimToken": None}, merge=True
+            )
         retried += 1
     return {"examined": len(candidates), "retried": retried}
+
+
+def create_study_reminders(db, limit: int = 200, now=None) -> dict:
+    """Daily study-reminder creator (features sweep: it did not exist).
+
+    Bounded scan of users; a reminder is created only for users who
+    opted in (email/push), were not active today (UTC date on
+    lastActiveDate), and have not already had today's reminder
+    (idempotency key per user per day). Run by the worker script on
+    a schedule the operator chooses -- this function alone sends
+    nothing without a provider (outbox stays honest).
+    """
+    from datetime import datetime, timezone
+
+    now_dt = now or datetime.now(timezone.utc)
+    today = now_dt.date().isoformat()
+    examined = created = 0
+    for snap in db.collection("users").limit(max(1, min(limit, 1000))).stream():
+        examined += 1
+        data = snap.to_dict() or {}
+        if data.get("lastActiveDate") == today:
+            continue
+        result = create_notification(
+            db, snap.id, "study_reminder",
+            "Time to study",
+            "A short practice session today keeps your streak and "
+            "concepts fresh.",
+            idempotency_key=f"study_reminder:{today}",
+            link="/practice",
+        )
+        if result.get("created"):
+            created += 1
+    return {"examined": examined, "created": created}
+
+
+def create_weekly_reports(db, limit: int = 200, now=None) -> dict:
+    """Weekly-report creator; opt-in only, one per user per ISO week."""
+    from datetime import datetime, timezone
+
+    now_dt = now or datetime.now(timezone.utc)
+    iso = now_dt.isocalendar()
+    week_key = f"{iso[0]}-W{iso[1]:02d}"
+    examined = created = 0
+    for snap in db.collection("users").limit(max(1, min(limit, 1000))).stream():
+        examined += 1
+        result = create_notification(
+            db, snap.id, "weekly_report",
+            "Your weekly JEE report",
+            "Open your progress page to see this week's accuracy, "
+            "weak topics and streak.",
+            idempotency_key=f"weekly_report:{week_key}",
+            link="/progress",
+        )
+        if result.get("created"):
+            created += 1
+    return {"examined": examined, "created": created}

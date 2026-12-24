@@ -72,6 +72,16 @@ Admin credential has full database access.
 | `MAX_REQUEST_BODY_BYTES` | no (12 MB; JSON capped 256 KB) | no | runtime env | same in both |
 | `GEMINI_TIMEOUT_SECONDS` | no (60) | no | runtime env | same in both |
 | `FAISS_INDEX_PATH` | no (RAG off when unset) | no, but the index is trusted code-adjacent data (pickle) | runtime env + mounted index | only an index you built; never download one |
+| `EXPLANATION_RATE_LIMIT_*` | no (90/600s) | no | runtime env | same in both |
+| `UNAUTH_RATE_LIMIT_*`, `UNAUTH_TOKEN_REPLAY_LIMIT`, `TRUST_PROXY_HEADERS` | no (30/300s, 10, off) | no | runtime env | `TRUST_PROXY_HEADERS=true` only behind a trusted proxy (§5) |
+| `BATTLE_DAILY_COIN_CAP` / `AI_MAX_OUTPUT_TOKENS` | no (300 / 2048) | no | runtime env | live values are the anti-farming/cost ceiling |
+| `LEADERBOARD_CACHE_TTL_SECONDS` | no (30) | no | runtime env | same in both |
+| `NOTIFICATION_EMAIL_PROVIDER` / `NOTIFICATION_PUSH_PROVIDER` | no (no adapter yet) | name only | runtime env | unset until a provider adapter lands |
+| `AUTH_CHECK_REVOKED` | no (default true) | no | runtime env | revoked/disabled tokens rejected immediately |
+| `TRUSTED_PROXY_HOPS` | no (default 1) | no | runtime env | only with `TRUST_PROXY_HEADERS=true` |
+| `READY_CACHE_SECONDS` | no (default 30) | no | runtime env | deep-ready result cache |
+| `METRICS_ALLOWED_UIDS` | no | no | runtime env | operator uids for `/api/v1/metrics` (or admin claim) |
+| `GEMINI_MODEL` / `EMBEDDING_MODEL_REVISION` | no | no | runtime env | model override / RAG embedding pin |
 
 Startup validates the environment and fails fast with variable
 **names** (never values) if something is wrong — a crash loop on
@@ -105,9 +115,13 @@ Firestore deploy steps that only the owner can do: deploy
 (`firebase deploy --only firestore:rules,firestore:indexes`) --
 the indexes file includes `quizResults (userId, completedAt)`,
 which dashboard/progress/results/revision queries require.
-Optionally add a Firestore TTL policy on `quizSessions.expiresAt`
-so expired quiz sessions delete themselves (expiry is enforced on
-submit either way).
+Optionally add Firestore TTL policies on `expiresAt` in
+`quizSessions`, `mockAttempts`, `assessmentAttempts`, `battles`,
+`notifications` and `progressRecords` so expired docs delete
+themselves (expiry is enforced in code either way). Schedule
+`python scripts/notification_worker.py --once` (plus `--reminders`
+daily / `--weekly` weekly) on cron/Cloud Scheduler for the
+notification outbox retry + reminder/weekly creators.
 
 Behind a proxy that sets/strips `X-Forwarded-For` itself, set
 `TRUST_PROXY_HEADERS=true` so the per-IP failed-auth throttle

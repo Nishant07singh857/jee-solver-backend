@@ -13,8 +13,6 @@ retry pass, and the real server-event hooks (mock submit, streak
 milestone, battle forfeit) creating exactly one notification.
 """
 
-import os
-
 import pytest
 from conftest import USER1_TOKEN, USER2_TOKEN, auth_header
 
@@ -54,13 +52,15 @@ def _seed_notification(db, doc_id, uid, created, read=False):
 
 # --- Preferences ------------------------------------------------------
 
-def test_preferences_default_all_on(client):
+def test_preferences_default_opt_in_off(client):
     resp = client.get(PREFS, headers=U1)
     assert resp.status_code == 200, resp.text
+    # Opt-in defaults (sweep M15 consent): no email/push/weekly
+    # until the user chooses them.
     assert resp.json()["preferences"] == {
-        "emailReminders": True,
-        "pushReminders": True,
-        "weeklyReport": True,
+        "emailReminders": False,
+        "pushReminders": False,
+        "weeklyReport": False,
     }
 
 
@@ -87,7 +87,7 @@ def test_put_preferences_persists_and_is_own_only(client, db):
     # user2 untouched, still defaults.
     assert "notificationPreferences" not in db.store["users"]["user2"]
     assert client.get(PREFS, headers=U2).json()["preferences"][
-        "weeklyReport"] is True
+        "weeklyReport"] is False
     # Partial update keeps the other fields.
     resp = client.put(PREFS, json={"weeklyReport": True}, headers=U1)
     assert resp.json()["preferences"] == {
@@ -127,8 +127,8 @@ def test_malformed_stored_preferences_fall_back_to_defaults(client, db):
     }
     prefs = client.get(PREFS, headers=U1).json()["preferences"]
     assert prefs == {
-        "emailReminders": True,   # junk does not unsubscribe
-        "pushReminders": True,
+        "emailReminders": False,  # junk does not subscribe
+        "pushReminders": False,
         "weeklyReport": False,    # real bool honoured
     }
 
@@ -191,6 +191,10 @@ def test_duplicate_event_creates_one_notification(db):
 
 
 def test_achievement_never_emails_and_push_is_honest_noop(db):
+    db.store["users"]["user1"]["notificationPreferences"] = {
+        "emailReminders": True, "pushReminders": True,
+        "weeklyReport": True,
+    }
     result = create_notification(
         db, "user1", "mock_complete", "Done", "Score 40",
         idempotency_key="mock:m1",
@@ -245,6 +249,10 @@ def test_weekly_report_gated_by_its_toggle(db):
 
 def test_configured_but_unimplemented_provider_fails_honestly(db, monkeypatch):
     monkeypatch.setenv("NOTIFICATION_EMAIL_PROVIDER", "some-provider")
+    db.store["users"]["user1"]["notificationPreferences"] = {
+        "emailReminders": True, "pushReminders": True,
+        "weeklyReport": True,
+    }
     result = create_notification(
         db, "user1", "weekly_report", "Your week", "Summary",
         idempotency_key="weekly:2026-W52",
@@ -260,6 +268,10 @@ def test_configured_but_unimplemented_provider_fails_honestly(db, monkeypatch):
 
 
 def test_retry_pass_without_provider_never_fakes_sent(db):
+    db.store["users"]["user1"]["notificationPreferences"] = {
+        "emailReminders": True, "pushReminders": True,
+        "weeklyReport": True,
+    }
     create_notification(
         db, "user1", "weekly_report", "Your week", "Summary",
         idempotency_key="weekly:2026-W52",

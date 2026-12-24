@@ -22,7 +22,7 @@ def _user_data(user_id: str, current_user: dict):
     except analytics_service.AnalyticsUnavailable:
         raise HTTPException(
             status_code=503,
-            detail="Progress data is temporarily unavailable. "
+            detail="Analytics data is temporarily unavailable. "
                    "Please try again later.",
         ) from None
 

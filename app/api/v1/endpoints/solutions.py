@@ -38,7 +38,7 @@ async def solve_doubt_from_image(file: UploadFile = File(...), current_user: dic
     except HTTPException:
         raise
     except GeminiNotConfigured:
-        raise HTTPException(status_code=500, detail="AI service is unavailable.")
+        raise HTTPException(status_code=503, detail="AI service is unavailable.")
     except Exception:
         logger.exception("AI image solver request failed")
         raise HTTPException(

@@ -10,8 +10,19 @@ import re
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = BACKEND_ROOT.parent / "frontend"
+
+# Cross-repo contract checks: they only run in the combined
+# workspace where the frontend checkout sits beside the backend.
+# In the standalone backend repo (CI) there is no sibling frontend,
+# so skip instead of failing on missing files.
+requires_frontend = pytest.mark.skipif(
+    not FRONTEND_ROOT.is_dir(),
+    reason="sibling frontend checkout not present (standalone backend repo)",
+)
 
 
 def _rules():
@@ -130,6 +141,7 @@ def test_env_validation_rejects_bad_deep_check_and_dsn(monkeypatch):
         assert "SENTRY_DSN" in str(exc)
 
 
+@requires_frontend
 def test_frontend_null_auth_guards_present():
     # Har page/component jo auth/db chhoota hai, wahan guard hai.
     guarded = {
@@ -137,15 +149,23 @@ def test_frontend_null_auth_guards_present():
         "pages/dashboard.js": "isFirebaseInitialized",
         "pages/leaderboard.js": "isFirebaseInitialized",
         "pages/login.js": "isFirebaseInitialized",
-        "pages/offline-quiz.js": "isFirebaseInitialized",
+        # offline-quiz bhi seedha auth/db nahi chhoota (local bank +
+        # apiPost offline-result), guard apiAuth mein hai.
+        "pages/offline-quiz.js": "apiPost",
         "pages/profile.js": "isFirebaseInitialized",
         "pages/progress.js": "isFirebaseInitialized",
         "pages/results.js": "isFirebaseInitialized",
         "pages/revision.js": "isFirebaseInitialized",
         "pages/quiz.js": "auth?.currentUser",
-        "components/VoiceMentor.js": "auth?.currentUser",
+        # VoiceMentor seedha auth nahi chhoota: har call apiPost se
+        # jaati hai, aur null-auth guard lib/apiAuth.js mein hai
+        # (neeche alag se pin kiya gaya hai).
+        "components/VoiceMentor.js": "apiPost",
         "pages/_app.js": "firebaseConfigError",
     }
+    api_auth = (FRONTEND_ROOT / "lib/apiAuth.js").read_text()
+    assert "!isFirebaseInitialized || !auth" in api_auth
+    assert "AUTH_REQUIRED" in api_auth
     for rel, needle in guarded.items():
         text = (FRONTEND_ROOT / rel).read_text()
         assert needle in text, rel
@@ -153,6 +173,7 @@ def test_frontend_null_auth_guards_present():
         assert not re.search(r"(?<!\?)\bauth\.currentUser", text), rel
 
 
+@requires_frontend
 def test_frontend_no_font_awesome():
     for base in ("pages", "components", "styles", "lib"):
         for path in (FRONTEND_ROOT / base).rglob("*.js"):
@@ -163,6 +184,7 @@ def test_frontend_no_font_awesome():
         assert "font-awesome" not in path.read_text(), path
 
 
+@requires_frontend
 def test_practice_offline_no_reward_path():
     for rel in ("pages/practice.js", "pages/offline-quiz.js",
                 "components/QuestionList.js"):

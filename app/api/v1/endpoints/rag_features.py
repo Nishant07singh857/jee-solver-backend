@@ -10,7 +10,7 @@ from app.core.rate_limit import (
 from app.core.upload_validation import read_validated_image
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 import logging
-import os
+import random
 import time
 import uuid
 from datetime import datetime, timezone
@@ -27,7 +27,8 @@ router = APIRouter()
 _SUBJECT = r"^(Physics|Chemistry|Maths)$"
 # Plain topic/chapter-shaped text only: these strings are interpolated
 # into LLM prompts, so instruction-shaped input is rejected outright.
-_TOPIC = r"^[A-Za-z0-9][A-Za-z0-9 &(),.'/-]{0,99}$"
+# Unicode word chars (Hindi topics) plus + = ^ (e.g. "x^2 + y = 1")
+_TOPIC = r"^[\w][\w &(),.'/+^=-]{0,99}$"
 
 
 def _clean(value, cap):
@@ -42,6 +43,7 @@ def _validate_questions(raw, limit):
     if not isinstance(raw, list):
         return []
     out = []
+    seen = set()
     for q in raw[:limit]:
         if not isinstance(q, dict):
             continue
@@ -50,6 +52,8 @@ def _validate_questions(raw, limit):
         question = _clean(q.get("question"), 5000)
         if (
             question is None
+            or (isinstance(opts, list)
+                and len({str(o).strip().lower() for o in opts}) != len(opts))
             or isinstance(ai, bool)
             or not isinstance(ai, int)
             or not isinstance(opts, list)
@@ -58,6 +62,10 @@ def _validate_questions(raw, limit):
             or any(_clean(o, 1000) is None for o in opts)
         ):
             continue
+        key = " ".join(question.lower().split())
+        if key in seen:
+            continue
+        seen.add(key)
         out.append({
             "question": question,
             "options": [o.strip()[:1000] for o in opts],
@@ -92,7 +100,17 @@ def _generate(contents) -> str:
     try:
         return generate_text(contents)
     except GeminiNotConfigured:
-        raise HTTPException(status_code=500, detail="AI service is unavailable.")
+        raise HTTPException(status_code=503, detail="AI service is unavailable.")
+
+
+def _extract_json_array(raw_text: str) -> str:
+    """Strip code fences / surrounding prose, keep the JSON array span."""
+    raw_text = re.sub(r'```json|```', '', raw_text).strip()
+    start_idx = raw_text.find('[')
+    end_idx = raw_text.rfind(']') + 1
+    if start_idx != -1 and end_idx > start_idx:
+        return raw_text[start_idx:end_idx]
+    return raw_text
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -106,7 +124,7 @@ class _StrictModel(BaseModel):
 class MockTestRequest(_StrictModel):
     subject: str = Field(..., pattern=_SUBJECT)
     chapter: str = Field(..., pattern=_TOPIC)
-    num_questions: StrictInt = Field(default=5, ge=1, le=20)  # frontend offers 3/5/8/10
+    num_questions: StrictInt = Field(default=5, ge=3, le=10)  # frontend offers 3/5/8/10
 
 @router.post("/generate-mock-test")
 def generate_mock_test(request: MockTestRequest, current_user: dict = Depends(enforce_heavy_llm_rate_limit)):
@@ -154,15 +172,7 @@ JSON Format (return EXACTLY this structure):
 
         raw_text = _generate(prompt).strip()
 
-        # Try to extract JSON array from the response robustly
-        # Remove markdown code fences
-        raw_text = re.sub(r'```json|```', '', raw_text).strip()
-
-        # Find JSON array boundaries
-        start_idx = raw_text.find('[')
-        end_idx = raw_text.rfind(']') + 1
-        if start_idx != -1 and end_idx > start_idx:
-            raw_text = raw_text[start_idx:end_idx]
+        raw_text = _extract_json_array(raw_text)
 
         questions = _validate_questions(
             json.loads(raw_text), request.num_questions
@@ -270,6 +280,14 @@ def _photo_solve_sync(image):
         # image-borne text is untrusted input (prompt injection via
         # a photo of instructions is a real chain).
         extracted_question = _generate([extract_prompt, image]).strip()[:2000]
+        if not extracted_question:
+            # No readable question: stop here instead of burning a
+            # second AI call on an empty prompt (M18).
+            raise HTTPException(
+                status_code=422,
+                detail="Could not read a question from this image. "
+                       "Please upload a clearer photo.",
+            )
 
         # Step 3: Search FAISS brain for relevant NCERT content
         ncert_context = (
@@ -293,7 +311,7 @@ Your task:
 2. State the relevant formula/law from the textbook reference (if provided).
 3. Solve step-by-step with clear mathematical working.
 4. Box the final answer clearly.
-5. Give a one-line NCERT page reference or chapter name where this concept appears.
+5. {'Name the NCERT chapter from the reference above where this concept appears. Do not invent a page number.' if ncert_context else 'Do not invent an NCERT page or chapter reference.'}
 
 Format your response in clean sections:
 **Concept:** [concept name]
@@ -301,7 +319,7 @@ Format your response in clean sections:
 **Solution:**
 [step by step working]
 **Final Answer:** [answer]
-**NCERT Reference:** [chapter/topic name]"""
+{'**NCERT Reference:** [chapter name from the reference above]' if ncert_context else ''}"""
 
         solution_text = _generate(solve_prompt)
 
@@ -322,12 +340,10 @@ Format your response in clean sections:
 # ═══════════════════════════════════════════════════════════════════════════════
 # FEATURE 3: Tinder-Style AI Flashcards (Revision Shorts)
 # ═══════════════════════════════════════════════════════════════════════════════
-import random
-
 class FlashcardRequest(_StrictModel):
     subject: str = Field(..., pattern=_SUBJECT)
     topic: str = Field(..., pattern=_TOPIC)
-    count: StrictInt = Field(default=5, ge=1, le=20)
+    count: StrictInt = Field(default=5, ge=3, le=10)
 
 @router.post("/generate-flashcards")
 def generate_flashcards(request: FlashcardRequest, current_user: dict = Depends(enforce_llm_rate_limit)):
@@ -370,12 +386,7 @@ Format:
 ]"""
 
         raw_text = _generate(prompt).strip()
-        raw_text = re.sub(r'```json|```', '', raw_text).strip()
-        
-        start_idx = raw_text.find('[')
-        end_idx = raw_text.rfind(']') + 1
-        if start_idx != -1 and end_idx > start_idx:
-            raw_text = raw_text[start_idx:end_idx]
+        raw_text = _extract_json_array(raw_text)
 
         flashcards = _validate_flashcards(
             json.loads(raw_text), request.count

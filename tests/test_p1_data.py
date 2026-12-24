@@ -171,7 +171,7 @@ def test_analytics_falls_back_to_user_progress(client, db):
     assert data["source"] == "userProgress"
     assert data["questions_attempted"] == 4
     assert data["accuracy"] == 75.0
-    assert data["total_quizzes"] is None
+    assert data["total_quizzes"] == 0  # stable int schema (sweep M14)
 
 
 # ---------- Analytics: honest empty state ----------
@@ -292,7 +292,7 @@ def test_generate_quiz_stops_after_retry_cap_on_bad_json(client):
 
     calls = {"n": 0}
 
-    def always_bad_json(prompt, timeout_sec=180, force_json=False):
+    def always_bad_json(prompt, timeout_sec=180, force_json=False, min_output_tokens=0):
         calls["n"] += 1
         return {"provider": "gemini", "data": {"candidates": [
             {"content": {"parts": [{"text": "not json at all"}]}}]}}

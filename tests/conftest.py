@@ -53,7 +53,7 @@ _TOKENS = {
 }
 
 
-def fake_verify_id_token(token):
+def fake_verify_id_token(token, check_revoked=False):
     if token in _TOKENS:
         return dict(_TOKENS[token])
     raise ValueError("internal verification detail that must not leak")
@@ -126,6 +126,14 @@ class FakeQuery:
         for field, op, value in self._filters:
             if op == "==":
                 docs = [(i, d) for i, d in docs if d.get(field) == value]
+            elif op == "<":
+                docs = [(i, d) for i, d in docs
+                        if isinstance(d.get(field), (int, float))
+                        and d.get(field) < value]
+            elif op == ">":
+                docs = [(i, d) for i, d in docs
+                        if isinstance(d.get(field), (int, float))
+                        and d.get(field) > value]
         if self._order:
             field, direction = self._order
             # firestore.Query.DESCENDING == "DESCENDING"
@@ -259,6 +267,8 @@ def _reset_state():
     fake_db.seed()
     reset_rate_limits()
     reset_cache()
+    main._ready_cache.update({"at": 0.0, "status": 200, "body": None})
+    main._ready_hits.clear()
     yield
     reset_rate_limits()
     reset_cache()

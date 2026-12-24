@@ -2,8 +2,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field
-import os
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from firebase_admin import firestore
 from typing import Optional
 
@@ -27,6 +26,14 @@ class VoiceQuery(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     uid: Optional[str] = Field(default=None, max_length=128)
 
+    @field_validator("query")
+    @classmethod
+    def _query_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("query must not be blank")
+        return value
+
 def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
     """Blocking mentor work (Firestore + FAISS + Gemini SDK are sync).
 
@@ -34,11 +41,6 @@ def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
     cannot stall the whole event loop.
     """
     try:
-        gemini_key = os.getenv("GEMINI_API_KEY")
-        if not gemini_key:
-            logger.error("GEMINI_API_KEY is not configured")
-            raise HTTPException(status_code=503, detail="Mentor service is not configured.")
-        
         # Fetch AI Memory from Firebase
         memory_context = ""
         # premium_rag store unlock enforcement (P2): unlocked users
@@ -54,7 +56,12 @@ def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
             user_doc = user_ref.get()
             if user_doc.exists:
                 data = user_doc.to_dict() or {}
-                if "premium_rag" in (data.get("unlocked_items") or []):
+                unlocked = data.get("unlocked_items")
+                # Type-check: a stored string "premium_rag" must not
+                # pass a substring membership test (M19).
+                if isinstance(unlocked, list) and "premium_rag" in [
+                    item for item in unlocked if isinstance(item, str)
+                ]:
                     rag_chunks = 5
                 # Stored memory is untrusted data (it may predate the
                 # rules / sanitisation): sanitise + data-block it so
@@ -85,6 +92,11 @@ def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
         ) + memory_context + rag_block
         
         text = generate_text(f"{system_prompt}\n\nStudent Query: {query}")
+        if not text or not text.strip():
+            raise HTTPException(
+                status_code=502,
+                detail="Mentor is unavailable right now. Please try again.",
+            )
         return {"response": text.replace("*", "").replace("#", "")}
     except HTTPException:
         raise

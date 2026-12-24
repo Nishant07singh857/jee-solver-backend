@@ -35,7 +35,7 @@ async def check_attempt(file: UploadFile = File(...), current_user: dict = Depen
     except HTTPException:
         raise
     except GeminiNotConfigured:
-        raise HTTPException(status_code=500, detail="AI service is unavailable.")
+        raise HTTPException(status_code=503, detail="AI service is unavailable.")
     except Exception:
         logger.exception("AI examiner request failed")
         raise HTTPException(

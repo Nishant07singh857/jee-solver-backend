@@ -70,8 +70,12 @@ def load_bank() -> list[dict]:
             value = q.get(field, "")
             if not isinstance(value, str) or len(value) > cap:
                 raise ValueError(f"Mock question {qid}: invalid {field}")
-        if not q["topic"].strip() or not q["question"].strip():
+        if not q.get("topic", "").strip() or not q.get("question", "").strip():
             raise ValueError(f"Mock question {qid}: blank topic/question")
+        year = q.get("year")
+        if isinstance(year, bool) or not isinstance(year, int) \
+                or not (1900 <= year <= 2100):
+            raise ValueError(f"Mock question {qid}: invalid year")
         options = q.get("options")
         if (
             not isinstance(options, list)
@@ -81,6 +85,12 @@ def load_bank() -> list[dict]:
         ):
             raise ValueError(
                 f"Mock question {qid} needs exactly 4 text options"
+            )
+        # Duplicate options (sweep H3) make index scoring unfair:
+        # two identical correct options, only the first counted.
+        if len({o.strip().lower() for o in options}) != 4:
+            raise ValueError(
+                f"Mock question {qid}: duplicate options are not allowed"
             )
         if q.get("correctAnswer") not in options:
             raise ValueError(

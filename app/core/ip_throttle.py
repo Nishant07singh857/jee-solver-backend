@@ -32,6 +32,7 @@ ceiling). State is bounded: stale IPs/tokens are swept.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import os
 import threading
@@ -68,14 +69,31 @@ def _limits() -> tuple[int, int, int]:
 
 
 def client_ip(request) -> str:
-    """Direct peer IP, or first X-Forwarded-For hop if trusted."""
+    """Direct peer IP, or the trusted-proxy X-Forwarded-For hop.
+
+    Sweep M2: the FIRST XFF entry is client-controlled even behind a
+    proxy (a client can prepend a fake IP). With
+    ``TRUSTED_PROXY_HOPS`` trusted proxies (default 1), the real
+    client is the entry that many hops from the right -- the one
+    the outermost trusted proxy appended. The value must parse as
+    an IP or it is ignored.
+    """
     if os.getenv("TRUST_PROXY_HEADERS", "").strip().lower() in (
         "1", "true", "yes",
     ):
         forwarded = request.headers.get("x-forwarded-for", "")
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first[:64]
+        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+        try:
+            hops = int(os.getenv("TRUSTED_PROXY_HOPS", "1"))
+        except ValueError:
+            hops = 1
+        hops = max(1, min(hops, 10))
+        if len(parts) >= hops:
+            candidate = parts[-hops]
+            try:
+                return str(ipaddress.ip_address(candidate))[:64]
+            except ValueError:
+                pass
     client = getattr(request, "client", None)
     return (client.host if client and client.host else "unknown")[:64]
 
@@ -135,11 +153,16 @@ def record_auth_failure(ip: str, token: str) -> int | None:
         _sweep(now, window)
         ip_bucket = _ip_failures[ip]
         _prune(ip_bucket, now - window)
-        ip_bucket.append(now)
+        # Cap growth (M2): once over budget, extra failures do not
+        # keep appending -- a 60s flood must not grow memory without
+        # bound. The bucket already proves the IP is throttled.
+        if len(ip_bucket) <= max_failures:
+            ip_bucket.append(now)
         if token:
             token_bucket = _token_failures[token_hash(token)]
             _prune(token_bucket, now - window)
-            token_bucket.append(now)
+            if len(token_bucket) <= _replay:
+                token_bucket.append(now)
         if len(ip_bucket) > max_failures:
             return max(1, int(ip_bucket[0] + window - now) + 1)
     return None
