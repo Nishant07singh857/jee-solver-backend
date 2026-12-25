@@ -236,7 +236,7 @@ def test_route_inventory_all_protected_except_root_and_health():
     # mock/start, mock/submit (P2); mock-claim kept as retired 410.
     # +5 battle, +3 assessment (P3); +4 notifications (L20),
     # +1 metrics (L19).
-    assert len(protected) == 45, protected  # +quiz-submit, +bank-quiz, +notifications/read-all (sweep), +offline-result (milan)
+    assert len(protected) == 51, protected  # +quiz-submit, +bank-quiz, +notifications/read-all (sweep), +offline-result (milan), +5 admin panel routes, +auth/logout
     assert "/api/v1/auth/signup" not in protected + public
 
 

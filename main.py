@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, require_admin
 from app.core.cache import cache_stats
 from app.core.env_validation import validate_environment
 from app.core.error_tracking import init_error_tracking
@@ -83,7 +83,7 @@ app = FastAPI(
     redirect_slashes=False,
 )
 
-from app.api.v1.endpoints import questions, solutions, progress, ml, mentor, examiner, users, rag_features, assessment, notifications
+from app.api.v1.endpoints import questions, solutions, progress, ml, mentor, examiner, users, rag_features, assessment, notifications, admin, auth_session
 
 
 def get_allowed_origins() -> list:
@@ -595,6 +595,11 @@ app.include_router(users.router, prefix="/api/v1/users", tags=["Users"], depende
 app.include_router(assessment.router, prefix="/api/v1/users", tags=["Assessment"], dependencies=_auth)
 app.include_router(notifications.router, prefix="/api/v1/users", tags=["Notifications"], dependencies=_auth)
 app.include_router(rag_features.router, prefix="/api/v1/rag", tags=["RAG Features"], dependencies=_auth)
+# Admin panel API + server-side logout. Same router-level auth as
+# everything else; admin handlers additionally pass the shared
+# require_admin gate, logout revokes the caller's refresh tokens.
+app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"], dependencies=_auth)
+app.include_router(auth_session.router, prefix="/api/v1/auth", tags=["Auth"], dependencies=_auth)
 
 @app.api_route("/", methods=["GET", "HEAD"])
 def root():
@@ -619,21 +624,12 @@ def metrics(request: Request, current_user: dict = Depends(enforce_read_rate_lim
     the source of truth -- Sentry (SENTRY_DSN) covers errors.
     """
     # Operator-only (M5): aggregate or not, traffic/429/latency is
-    # operational data, not for every signed-in student. Access via
-    # an ``admin`` custom claim or METRICS_ALLOWED_UIDS (comma list).
-    allowed_uids = {
-        uid.strip()
-        for uid in os.getenv("METRICS_ALLOWED_UIDS", "").split(",")
-        if uid.strip()
-    }
-    if current_user.get("admin") is not True and \
-            current_user.get("uid") not in allowed_uids:
-        from fastapi import HTTPException as _HTTPException
-
-        raise _HTTPException(
-            status_code=403,
-            detail="Metrics are restricted to operators.",
-        )
+    # operational data, not for every signed-in student. Same shared
+    # admin gate as /api/v1/admin/* (admin claim, or uid in
+    # ADMIN_ALLOWED_UIDS / METRICS_ALLOWED_UIDS).
+    require_admin(
+        current_user, detail="Metrics are restricted to operators."
+    )
     with _metrics_lock:
         requests = _metrics["requests"]
         ring = sorted(_metrics["latency_ring"])

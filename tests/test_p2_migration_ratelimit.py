@@ -377,4 +377,4 @@ def test_every_route_smoke_auth(client):
     # All 43 paths exercised (3 public + 41 protected routes; +5
     # battle, +3 assessment, +1 ready in P3; +4 notifications L20
     # -- GET+PUT share one path -- +1 metrics L19).
-    assert len(seen) == 47, seen  # +quiz-submit, +bank-quiz, +notifications/read-all, +offline-result
+    assert len(seen) == 53, seen  # +quiz-submit, +bank-quiz, +notifications/read-all, +offline-result, +5 admin panel routes, +auth/logout
