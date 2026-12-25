@@ -24,8 +24,16 @@ Routes:
   POST /api/v1/admin/questions/{question_id}/approve | /reject
        Flip ``reviewStatus`` to ``approved`` / ``rejected`` and stamp
        the audit fields ``reviewedBy`` (admin uid), ``reviewedAt``
-       (server timestamp) and ``reviewedAtEpoch``. Approved rows are
+       (server timestamp) and ``reviewedAtEpoch``. Reject accepts an
+       optional JSON body ``{"reason": "..."}`` (<=500 chars) saved
+       server-side as ``reviewReason`` with the same audit stamp
+       (M-14); approve clears any earlier reason. Approved rows are
        then served by the pool reader; rejected rows stay quarantined.
+  POST /api/v1/admin/questions/{question_id}/undo
+       Undo an approve/reject: ``reviewStatus`` back to
+       ``pending_review``, reason cleared, undo audit stamped
+       (``reviewUndoneBy``/``reviewUndoneAt``/``reviewUndoneAtEpoch``
+       + ``lastReviewAction``). Idempotent on an already-pending row.
   GET  /api/v1/admin/users?limit=&offset=
        Bounded user list projected to non-sensitive fields only
        (uid, displayName, email if the doc has one, jeeCoins,
@@ -37,7 +45,8 @@ import re
 import time
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 from firebase_admin import firestore
 
 from app.core.auth import require_admin
@@ -69,6 +78,8 @@ _OVERVIEW_COUNTS = (
     ("mockAttempts", "mockAttempts", None),
     ("assessmentAttempts", "assessmentAttempts", None),
     ("notifications", "notifications", None),
+    # DB-20: session accumulation must be visible to the operator.
+    ("quizSessions", "quizSessions", None),
 )
 
 
@@ -236,11 +247,34 @@ def admin_questions_review(
     }
 
 
-def _review_question(question_id: str, decision: str, current_user: dict):
+class RejectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Optional: old clients POST with no body at all. Bounded and
+    # stripped; an empty/whitespace reason is stored as no reason.
+    reason: str | None = Field(default=None, max_length=500)
+
+
+def _clean_reason(reason):
+    if not isinstance(reason, str):
+        return None
+    reason = reason.strip()
+    return reason[:500] if reason else None
+
+
+def _review_question(question_id: str, decision: str, current_user: dict,
+                     reason=None):
+    """Approve/reject/undo one pooled question, transactionally.
+
+    ``decision`` is "approved", "rejected" or "pending_review"
+    (undo). Every transition stamps who/when; reject also saves the
+    (optional) reason, approve/undo clear it, so the stored row
+    always explains its current state and nothing stale survives.
+    """
     require_admin(current_user)
     if not _QUESTION_ID_RE.match(question_id or ""):
         raise HTTPException(status_code=404, detail="Question not found.")
     reviewed_at_epoch = int(time.time())
+    clean_reason = _clean_reason(reason) if decision == "rejected" else None
     try:
         db = firestore.client()
         ref = db.collection("questions").document(question_id)
@@ -257,18 +291,34 @@ def _review_question(question_id: str, decision: str, current_user: dict):
                 )
             data = doc.to_dict() or {}
             previous = data.get("reviewStatus")
-            if previous == decision:
+            if previous == decision and not (
+                # Re-rejecting with a new reason updates the audit
+                # reason instead of silently keeping the old one.
+                decision == "rejected" and clean_reason
+                and clean_reason != data.get("reviewReason")
+            ):
                 return previous, True, data
-            transaction.set(
-                ref,
-                {
-                    "reviewStatus": decision,
-                    "reviewedBy": current_user["uid"],
-                    "reviewedAt": firestore.SERVER_TIMESTAMP,
-                    "reviewedAtEpoch": reviewed_at_epoch,
-                },
-                merge=True,
-            )
+            update = {
+                "reviewStatus": decision,
+                "reviewedBy": current_user["uid"],
+                "reviewedAt": firestore.SERVER_TIMESTAMP,
+                "reviewedAtEpoch": reviewed_at_epoch,
+                "lastReviewAction": (
+                    "undo" if decision == "pending_review" else decision
+                ),
+                # Reason belongs to a rejection only.
+                "reviewReason": (
+                    clean_reason if clean_reason
+                    else firestore.DELETE_FIELD
+                ),
+            }
+            if decision == "pending_review":
+                update.update({
+                    "reviewUndoneBy": current_user["uid"],
+                    "reviewUndoneAt": firestore.SERVER_TIMESTAMP,
+                    "reviewUndoneAtEpoch": reviewed_at_epoch,
+                })
+            transaction.set(ref, update, merge=True)
             return previous, False, data
 
         previous, already, data = work(db.transaction())
@@ -282,6 +332,9 @@ def _review_question(question_id: str, decision: str, current_user: dict):
                 "reviewedBy": data.get("reviewedBy"),
                 "reviewedAtEpoch": _bounded_int(
                     data.get("reviewedAtEpoch")
+                ),
+                "reviewReason": _bounded_text(
+                    data.get("reviewReason"), 500
                 ),
             }
     except HTTPException:
@@ -304,6 +357,7 @@ def _review_question(question_id: str, decision: str, current_user: dict):
         "alreadyInStatus": False,
         "reviewedBy": current_user["uid"],
         "reviewedAtEpoch": reviewed_at_epoch,
+        "reviewReason": clean_reason,
     }
 
 
@@ -318,9 +372,23 @@ def admin_approve_question(
 @router.post("/questions/{question_id}/reject")
 def admin_reject_question(
     question_id: str,
+    payload: RejectRequest | None = Body(default=None),
     current_user: dict = Depends(enforce_write_rate_limit),
 ):
-    return _review_question(question_id, "rejected", current_user)
+    return _review_question(
+        question_id, "rejected", current_user,
+        reason=payload.reason if payload else None,
+    )
+
+
+@router.post("/questions/{question_id}/undo")
+def admin_undo_question_review(
+    question_id: str,
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    return _review_question(
+        question_id, "pending_review", current_user
+    )
 
 
 @router.get("/users")

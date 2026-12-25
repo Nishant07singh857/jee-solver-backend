@@ -1,13 +1,19 @@
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
-from app.core.gemini_client import GeminiNotConfigured, generate_text
+from app.core.gemini_client import (
+    AI_NOT_CONFIGURED_DETAIL,
+    AI_UNAVAILABLE_DETAIL,
+    GeminiNotConfigured,
+    generate_text,
+)
 from app.core.rag import rag_context
 from app.core.rate_limit import (
     enforce_heavy_llm_rate_limit,
     enforce_llm_rate_limit,
 )
 from app.core.upload_validation import read_validated_image
+from app.services.quiz_session_cap import enforce_quiz_session_cap
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 import logging
 import random
@@ -125,12 +131,11 @@ def _generate(contents, deadline=None) -> str:
                 contents, timeout_seconds=timeout_seconds
             )
     except GeminiNotConfigured:
-        raise HTTPException(status_code=503, detail="AI service is unavailable.")
+        raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
     except Exception:
         logger.exception("AI provider call failed")
         raise HTTPException(
-            status_code=502,
-            detail="AI service is unavailable right now. Please try again.",
+            status_code=502, detail=AI_UNAVAILABLE_DETAIL
         ) from None
     if deadline is not None and time.monotonic() > deadline:
         logger.error("AI provider answered after the deadline")
@@ -261,6 +266,10 @@ JSON Format (return EXACTLY this structure):
             for q in stored:
                 if q.get("explanation"):
                     q["explanation"] = q["explanation"][:500]
+        # DB-20: same per-user active-session cap as generate-quiz.
+        enforce_quiz_session_cap(
+            firestore.client(), current_user["uid"], now=now
+        )
         firestore.client().collection("quizSessions").document(
             session_id
         ).set({
@@ -268,6 +277,7 @@ JSON Format (return EXACTLY this structure):
             "subject": request.subject,
             "mode": "rag_mock",
             "status": "in_progress",
+            "schemaVersion": 1,
             "createdAtEpoch": now,
             "expiresAtEpoch": expires_at,
             # Abandoned-doc cleanup only (DB-02): TTL on

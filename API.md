@@ -12,8 +12,8 @@ fails if a live route is missing from it.
 
 - **Base**: all routes below are absolute paths. JSON in/out unless
   noted (image uploads are `multipart/form-data`).
-- **Auth**: every route except `GET /`, `GET /api/v1/health` and
-  `GET /api/v1/ready` requires `Authorization: Bearer <Firebase ID
+- **Auth**: every route except `GET /`, `GET /api/v1/health`,
+  `GET /api/v1/ready` (aliases `GET /health`, `GET /ready`) requires `Authorization: Bearer <Firebase ID
   token>`. The uid always comes from the verified token. A
   body/query/path `uid`/`user_id` that differs from the token uid is
   a hard **403**; omitting it is fine.
@@ -65,7 +65,17 @@ fails if a live route is missing from it.
 | Method | Path | Auth | Bucket | Input | Output | Errors |
 |---|---|---|---|---|---|---|
 | GET | `/` | none | — | — | `{message}` | — |
+AI provider failures are honest and clean on every AI route:
+missing/invalid `GEMINI_API_KEY`/`GROQ_API_KEY` -> `503`
+`"AI service is not configured right now. Please try again later."`;
+quota/provider/network failure -> `502`
+`"AI service is unavailable right now. Please try again later."`.
+Raw provider text never reaches the client (sanitised server log
+only) and no answer is fabricated.
+
 | GET | `/api/v1/health` | none | — | — | `{status:"ok", message}` liveness, no external calls | — |
+| GET | `/health` | none | — | — | alias of `/api/v1/health` (platform probe default) | — |
+| GET | `/ready` | none | — | — | alias of `/api/v1/ready` | 503 when a deep check fails |
 | GET | `/api/v1/ready` | none | — | — | `{status:"ready", checks:{config:"ok"}}`; with `HEALTH_DEEP_CHECK=true` also firestore/redis/aiKeyConfigured check names only | 503 `{status:"not_ready", checks}` when a deep check fails |
 | GET | `/api/v1/metrics` | token (operator) | read | — | `{status:"ok", metrics:{requests, byStatusClass, byMethod, rateLimited, meanLatencyMs, p95LatencyMs, uptimeSeconds, cache:{entries,hits,misses}}}` aggregate-only, per-instance; requires an `admin` claim or uid in `ADMIN_ALLOWED_UIDS`/`METRICS_ALLOWED_UIDS` (the shared admin gate) | 401, 403 not operator, 429 |
 | POST | `/api/v1/auth/logout` | token | write | — | `{success:true, revoked:true}` — revokes the caller's Firebase refresh tokens server-side, so every ID token issued before now (all devices) stops verifying immediately (`check_revoked` is on). Call this **before** client `signOut`, while the token still verifies | 401, 429, 503 revocation failed (never claims success it did not achieve) |
@@ -92,7 +102,8 @@ python scripts/set_admin_claim.py --uid <firebase-uid> --remove
 | GET | `/api/v1/admin/overview` | token (admin) | read | — | `{success, counts:{users, questions, questionsPendingReview, quizResults, battles, mockAttempts, assessmentAttempts, notifications}, unavailable:[keys whose count could not be read — omitted from counts, never faked], generatedAtEpoch}` real Firestore counts (count aggregation) | 401, 403 not admin, 429, 503 Firestore unavailable |
 | GET | `/api/v1/admin/questions/review` | token (admin) | read | query `limit?=50 (1–100)` | `{success, questions:[{id,subject,topic,difficulty,question,options,answer_index,correctAnswer,hint,explanation,source,reviewStatus,generatedAtEpoch,createdAt}], count, limit}` — the quarantined AI pool (`reviewStatus="pending_review"`), answer key included for the reviewer | 401, 403, 422, 429, 503 |
 | POST | `/api/v1/admin/questions/{question_id}/approve` | token (admin) | write | path question id | `{success, id, reviewStatus:"approved", previousReviewStatus, alreadyInStatus, reviewedBy, reviewedAtEpoch}` — flips the doc's `reviewStatus` (pool reader then serves it) and stamps audit `reviewedBy`/`reviewedAt`/`reviewedAtEpoch` | 401, 403, 404 unknown question, 429, 503 |
-| POST | `/api/v1/admin/questions/{question_id}/reject` | token (admin) | write | path question id | same shape with `reviewStatus:"rejected"` — row stays quarantined, never served | 401, 403, 404, 429, 503 |
+| POST | `/api/v1/admin/questions/{question_id}/reject` | token (admin) | write | path question id, optional JSON `{reason?}` (<=500 chars) | same shape with `reviewStatus:"rejected"` + `reviewReason` — reason saved server-side with the audit stamp (M-14); row stays quarantined, never served | 401, 403, 404, 422, 429, 503 |
+| POST | `/api/v1/admin/questions/{question_id}/undo` | token (admin) | write | path question id | same shape with `reviewStatus:"pending_review"` — undoes approve/reject, clears `reviewReason`, stamps `reviewUndoneBy`/`reviewUndoneAt`/`reviewUndoneAtEpoch`; idempotent when already pending | 401, 403, 404, 429, 503 |
 | GET | `/api/v1/admin/users` | token (admin) | read | query `limit?=50 (1–100)`, `offset?=0 (0–5000)` | `{success, users:[{uid,displayName,email\|null,jeeCoins,streak,createdAt}], count, limit, offset, hasMore}` — non-sensitive projection only (no memory/unlocks/preferences); email/createdAt are `null` when the user doc does not carry them | 401, 403, 422, 429, 503 |
 
 ## Questions & AI tutor (`/api/v1/questions`)

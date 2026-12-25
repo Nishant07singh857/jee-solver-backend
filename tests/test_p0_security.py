@@ -231,12 +231,12 @@ def test_route_inventory_all_protected_except_root_and_health():
         else:
             public.append(route.path)
 
-    assert sorted(public) == ["/", "/api/v1/health", "/api/v1/ready"]
+    assert sorted(public) == ["/", "/api/v1/health", "/api/v1/ready", "/health", "/ready"]
     # 23 (P1) + session/sync, store/catalog, profile/avatar,
     # mock/start, mock/submit (P2); mock-claim kept as retired 410.
     # +5 battle, +3 assessment (P3); +4 notifications (L20),
     # +1 metrics (L19).
-    assert len(protected) == 51, protected  # +quiz-submit, +bank-quiz, +notifications/read-all (sweep), +offline-result (milan), +5 admin panel routes, +auth/logout
+    assert len(protected) == 52, protected  # +quiz-submit, +bank-quiz, +notifications/read-all (sweep), +offline-result (milan), +5 admin panel routes, +auth/logout, +admin undo
     assert "/api/v1/auth/signup" not in protected + public
 
 
