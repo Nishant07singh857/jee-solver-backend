@@ -48,6 +48,7 @@ import uuid
 from typing import Optional
 
 from firebase_admin import firestore
+from app.core.firestore_txn import txn_get
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +284,7 @@ def create_notification(
 
     @firestore.transactional
     def _create(transaction):
-        existing = transaction.get(ref)
+        existing = txn_get(transaction, ref)
         if existing.exists:
             return existing.to_dict() or {}
         transaction.set(ref, record)
@@ -371,7 +372,7 @@ def retry_pending_notifications(db, limit: int = 50) -> dict:
 
         @firestore.transactional
         def _claim(transaction, ref=ref, token=claim_token):
-            doc = transaction.get(ref)
+            doc = txn_get(transaction, ref)
             data = (doc.to_dict() or {}) if doc.exists else {}
             if not doc.exists:
                 return None

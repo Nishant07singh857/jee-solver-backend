@@ -30,6 +30,7 @@ from app.core.rate_limit import (
     enforce_write_rate_limit,
 )
 from app.services.notification_service import normalize_preferences
+from app.core.firestore_txn import txn_get
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ def put_notification_preferences(
 
         @firestore.transactional
         def work(transaction):
-            doc = transaction.get(user_ref)
+            doc = txn_get(transaction, user_ref)
             data = (doc.to_dict() or {}) if doc.exists else {}
             preferences = normalize_preferences(
                 data.get("notificationPreferences")
@@ -285,7 +286,7 @@ def mark_notification_read(
 
         @firestore.transactional
         def work(transaction):
-            doc = transaction.get(ref)
+            doc = txn_get(transaction, ref)
             data = (doc.to_dict() or {}) if doc.exists else {}
             # Missing and someone else's look identical: 404.
             if not doc.exists or data.get("uid") != uid:

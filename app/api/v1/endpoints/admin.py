@@ -50,6 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from firebase_admin import firestore
 
 from app.core.auth import require_admin
+from app.core.firestore_txn import txn_get
 from app.core.rate_limit import (
     enforce_read_rate_limit,
     enforce_write_rate_limit,
@@ -284,7 +285,7 @@ def _review_question(question_id: str, decision: str, current_user: dict,
             # Transactional read-check-set (DB-17): two admins
             # deciding at once cannot leave status and audit
             # fields from different decisions.
-            doc = transaction.get(ref)
+            doc = txn_get(transaction, ref)
             if not doc.exists:
                 raise HTTPException(
                     status_code=404, detail="Question not found."

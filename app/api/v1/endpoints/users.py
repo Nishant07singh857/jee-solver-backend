@@ -42,6 +42,7 @@ from app.services.battle_service import (
 from app.services.mock_bank import bank_by_id, load_bank, public_question
 from app.services.notification_service import notify_safely
 from app.core.request_context import current_request_id
+from app.core.firestore_txn import txn_get
 
 logger = logging.getLogger(__name__)
 
@@ -349,7 +350,7 @@ def session_sync(
         user_ref = db.collection("users").document(uid)
 
         def work(transaction):
-            user_doc = transaction.get(user_ref)
+            user_doc = txn_get(transaction, user_ref)
             if not user_doc.exists:
                 # Brand-new account: do not create a partial doc here;
                 # signup owns profile creation.
@@ -421,8 +422,8 @@ def update_coins(request: UpdateCoins, current_user: dict = Depends(enforce_writ
         award_ref = _award_ref(db, uid, "battle", request.battleId)
 
         def work(transaction):
-            award_doc = transaction.get(award_ref)
-            user_doc = transaction.get(user_ref)
+            award_doc = txn_get(transaction, award_ref)
+            user_doc = txn_get(transaction, user_ref)
             data = (user_doc.to_dict() or {}) if user_doc.exists else {}
             current, migration = _migration_updates(data)
             if award_doc.exists:
@@ -437,7 +438,7 @@ def update_coins(request: UpdateCoins, current_user: dict = Depends(enforce_writ
                     "battleId": request.battleId,
                 }
 
-            battle_doc = transaction.get(battle_ref)
+            battle_doc = txn_get(transaction, battle_ref)
             if not battle_doc.exists:
                 raise HTTPException(status_code=404, detail="Battle not found.")
             battle = battle_doc.to_dict() or {}
@@ -775,8 +776,8 @@ def _read_finish_scratch(transaction, db, battle_id, battle):
         if not isinstance(player, dict):
             continue
         player_uid = player["uid"]
-        user_doc = transaction.get(db.collection("users").document(player_uid))
-        award_doc = transaction.get(_award_ref(db, player_uid, "battle", battle_id))
+        user_doc = txn_get(transaction, db.collection("users").document(player_uid))
+        award_doc = txn_get(transaction, _award_ref(db, player_uid, "battle", battle_id))
         scratch[player_uid] = (
             (user_doc.to_dict() or {}) if user_doc.exists else {},
             award_doc.exists,
@@ -817,7 +818,7 @@ def _advance_battle(db, battle_id: str, uid: str) -> dict:
     private_ref = db.collection("battlePrivate").document(battle_id)
 
     def work(transaction):
-        battle_doc = transaction.get(battle_ref)
+        battle_doc = txn_get(transaction, battle_ref)
         if not battle_doc.exists:
             raise HTTPException(status_code=404, detail="Battle not found.")
         battle = battle_doc.to_dict() or {}
@@ -829,7 +830,7 @@ def _advance_battle(db, battle_id: str, uid: str) -> dict:
         now = time.time()
         if not advance_due(battle, now):
             return battle
-        private_doc = transaction.get(private_ref)
+        private_doc = txn_get(transaction, private_ref)
         private = (private_doc.to_dict() or {}) if private_doc.exists else {}
         _read_finish_scratch(transaction, db, battle_id, battle)
 
@@ -927,7 +928,7 @@ def _cancel_waiting_room(db, battle_id: str) -> None:
     ref = db.collection("battles").document(battle_id)
 
     def cancel(transaction):
-        doc = transaction.get(ref)
+        doc = txn_get(transaction, ref)
         data = (doc.to_dict() or {}) if doc.exists else {}
         if data.get("status") == "waiting":
             data["status"] = "cancelled"
@@ -960,11 +961,11 @@ def _claim_active_battle(db, uid: str, battle_id: str):
     claim_ref = db.collection("matchmakingClaims").document(uid)
 
     def work(transaction):
-        claim_doc = transaction.get(claim_ref)
+        claim_doc = txn_get(transaction, claim_ref)
         claim = (claim_doc.to_dict() or {}) if claim_doc.exists else {}
         existing_id = claim.get("battleId")
         if existing_id and existing_id != battle_id:
-            battle_doc = transaction.get(
+            battle_doc = txn_get(transaction, 
                 db.collection("battles").document(existing_id)
             )
             battle = (battle_doc.to_dict() or {}) if battle_doc.exists else {}
@@ -1089,7 +1090,7 @@ def battle_matchmake(
                     continue
 
                 def join(transaction, ref=db.collection("battles").document(battle_id)):
-                    doc = transaction.get(ref)
+                    doc = txn_get(transaction, ref)
                     if not doc.exists:
                         return None
                     data = doc.to_dict() or {}
@@ -1252,7 +1253,7 @@ def battle_answer(
                 )
 
         def work(transaction):
-            battle_doc = transaction.get(battle_ref)
+            battle_doc = txn_get(transaction, battle_ref)
             if not battle_doc.exists:
                 raise HTTPException(status_code=404, detail="Battle not found.")
             battle = battle_doc.to_dict() or {}
@@ -1268,7 +1269,7 @@ def battle_answer(
                 raise HTTPException(
                     status_code=409, detail="That question is no longer open."
                 )
-            private_doc = transaction.get(private_ref)
+            private_doc = txn_get(transaction, private_ref)
             private = (private_doc.to_dict() or {}) if private_doc.exists else {}
             answers = private.setdefault("answers", {})
             mine = answers.setdefault(uid, {})
@@ -1402,7 +1403,7 @@ def battle_leave(
         battle_ref = db.collection("battles").document(battle_id)
 
         def work(transaction):
-            battle_doc = transaction.get(battle_ref)
+            battle_doc = txn_get(transaction, battle_ref)
             if not battle_doc.exists:
                 raise HTTPException(status_code=404, detail="Battle not found.")
             battle = battle_doc.to_dict() or {}
@@ -1464,7 +1465,7 @@ def store_catalog(current_user: dict = Depends(enforce_read_rate_limit)):
         user_ref = db.collection("users").document(uid)
 
         def work(transaction):
-            user_doc = transaction.get(user_ref)
+            user_doc = txn_get(transaction, user_ref)
             data = (user_doc.to_dict() or {}) if user_doc.exists else {}
             # GET must not write (M12): balance shown includes any
             # pending legacy merge, but persisting it waits for the
@@ -1521,7 +1522,7 @@ def store_purchase(request: StorePurchase, current_user: dict = Depends(enforce_
         )
 
         def work(transaction):
-            user_doc = transaction.get(user_ref)
+            user_doc = txn_get(transaction, user_ref)
             if not user_doc.exists:
                 # No partial profile creation via purchase (M12).
                 raise HTTPException(
@@ -1612,7 +1613,7 @@ def select_avatar(request: AvatarSelect, current_user: dict = Depends(enforce_wr
         user_ref = db.collection("users").document(uid)
 
         def work(transaction):
-            user_doc = transaction.get(user_ref)
+            user_doc = txn_get(transaction, user_ref)
             if not user_doc.exists:
                 raise HTTPException(
                     status_code=409,
@@ -1837,13 +1838,13 @@ def mock_start(
             # Transactional claim (DB-09): concurrent starts race
             # on this one doc; the loser returns the winner's
             # attempt instead of minting a second active attempt.
-            claim = transaction.get(claim_ref)
+            claim = txn_get(transaction, claim_ref)
             existing_id = (
                 (claim.to_dict() or {}).get("attemptId")
                 if claim.exists else None
             )
             if existing_id and existing_id != attempt_id:
-                doc = transaction.get(
+                doc = txn_get(transaction, 
                     db.collection("mockAttempts").document(existing_id)
                 )
                 existing = (doc.to_dict() or {}) if doc.exists else {}
@@ -1907,14 +1908,14 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
         today_utc = datetime.now(timezone.utc).date().isoformat()
 
         def work(transaction):
-            attempt_doc = transaction.get(attempt_ref)
+            attempt_doc = txn_get(transaction, attempt_ref)
             attempt = (attempt_doc.to_dict() or {}) if attempt_doc.exists else {}
             # Missing and someone else's attempt look identical: 404.
             if not attempt_doc.exists or attempt.get("uid") != uid:
                 raise HTTPException(
                     status_code=404, detail="Mock attempt not found."
                 )
-            user_doc = transaction.get(user_ref)
+            user_doc = txn_get(transaction, user_ref)
             data = (user_doc.to_dict() or {}) if user_doc.exists else {}
             current, migration = _migration_updates(data)
 
@@ -2154,7 +2155,7 @@ def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_
             # Compare-and-write: if another save landed while the LLM
             # merge ran, append this topic to the freshest memory
             # instead of silently overwriting that save.
-            fresh_doc = transaction.get(user_ref)
+            fresh_doc = txn_get(transaction, user_ref)
             fresh = ""
             if fresh_doc.exists:
                 fresh = sanitize_untrusted_text(
@@ -2337,7 +2338,7 @@ def update_streak(
         yesterday_str = (today - timedelta(days=1)).isoformat()
 
         def work(transaction):
-            user_doc = transaction.get(user_ref)
+            user_doc = txn_get(transaction, user_ref)
             if not user_doc.exists:
                 # displayName from the verified token (runtime flow
                 # 13): a streak-created doc used to show "Anonymous"

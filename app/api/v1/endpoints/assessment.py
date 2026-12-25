@@ -80,6 +80,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from app.core.auth import require_same_uid
 from app.core.rate_limit import enforce_read_rate_limit, enforce_write_rate_limit
 from app.services.mock_bank import bank_by_id, load_bank, public_question
+from app.core.firestore_txn import txn_get
 
 logger = logging.getLogger(__name__)
 
@@ -259,13 +260,13 @@ def assessment_start(
         claim_ref = db.collection("assessmentClaims").document(uid)
 
         def claim_work(transaction):
-            claim = transaction.get(claim_ref)
+            claim = txn_get(transaction, claim_ref)
             existing_id = (
                 (claim.to_dict() or {}).get("attemptId")
                 if claim.exists else None
             )
             if existing_id and existing_id != attempt_id:
-                doc = transaction.get(
+                doc = txn_get(transaction, 
                     db.collection("assessmentAttempts").document(existing_id)
                 )
                 existing = (doc.to_dict() or {}) if doc.exists else {}
@@ -326,7 +327,7 @@ def assessment_submit(
         bank = bank_by_id()
 
         def work(transaction):
-            attempt_doc = transaction.get(attempt_ref)
+            attempt_doc = txn_get(transaction, attempt_ref)
             attempt = (attempt_doc.to_dict() or {}) if attempt_doc.exists else {}
             if not attempt_doc.exists or attempt.get("uid") != uid:
                 raise HTTPException(
@@ -476,7 +477,7 @@ def assessment_submit(
                 "subjectBreakdown": breakdown,
             }
 
-            user_doc = transaction.get(user_ref)
+            user_doc = txn_get(transaction, user_ref)
             user_data = (user_doc.to_dict() or {}) if user_doc.exists else {}
             history = user_data.get("assessmentHistory")
             history = history if isinstance(history, list) else []
