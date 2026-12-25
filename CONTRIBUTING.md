@@ -25,7 +25,15 @@ disabled. Environment variables are documented in the README and
 **Never commit a Firebase service-account key file** or any real
 credential. Credentials come from env/secret store only, and the
 app fails closed at startup without them. `.gitignore` blocks the
-known shapes, but that is a safety net, not a licence.
+known shapes, but that is a safety net, not a licence. Enable
+the secret-scan pre-commit hook once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The same scan runs in the test suite (`tests/test_no_secrets.py`),
+so CI catches what the hook misses.
 
 ## Before you open a PR
 

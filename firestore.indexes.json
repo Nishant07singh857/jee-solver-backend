@@ -1,5 +1,156 @@
 {
-  "fieldOverrides": [],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "quizResults",
+      "fieldPath": "questions",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "quizSessions",
+      "fieldPath": "questions",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "quizSessions",
+      "fieldPath": "result",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "mockAttempts",
+      "fieldPath": "result",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "mockAttempts",
+      "fieldPath": "optionOrders",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "mockAttempts",
+      "fieldPath": "questionIds",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "assessmentAttempts",
+      "fieldPath": "result",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "assessmentAttempts",
+      "fieldPath": "optionOrders",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "assessmentAttempts",
+      "fieldPath": "questionIds",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "battles",
+      "fieldPath": "questions",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "battles",
+      "fieldPath": "player1",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "battles",
+      "fieldPath": "player2",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "battles",
+      "fieldPath": "coinsAwarded",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "battlePrivate",
+      "fieldPath": "questions",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "battlePrivate",
+      "fieldPath": "answers",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "assessmentHistory",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "lastAssessment",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "ai_memory",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "stats",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "unlocked_items",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "notificationPreferences",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "questions",
+      "fieldPath": "options",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "questions",
+      "fieldPath": "explanation",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "questions",
+      "fieldPath": "hint",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "questions",
+      "fieldPath": "question",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "mistakeBank",
+      "fieldPath": "options",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "mistakeBank",
+      "fieldPath": "reviewSchedule",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "mistakeBank",
+      "fieldPath": "explanation",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "userProgress",
+      "fieldPath": "revisedAt",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "notifications",
+      "fieldPath": "channels",
+      "indexes": []
+    }
+  ],
   "indexes": [
     {
       "collectionGroup": "battles",
@@ -100,20 +251,6 @@
       "queryScope": "COLLECTION"
     },
     {
-      "collectionGroup": "quizSessions",
-      "fields": [
-        {
-          "fieldPath": "uid",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "status",
-          "order": "ASCENDING"
-        }
-      ],
-      "queryScope": "COLLECTION"
-    },
-    {
       "collectionGroup": "battles",
       "fields": [
         {
@@ -186,6 +323,38 @@
         }
       ],
       "queryScope": "COLLECTION"
+    },
+    {
+      "collectionGroup": "userProgress",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "userId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "kind",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "mistakeBank",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "userId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "mastered",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "nextReviewDate",
+          "order": "ASCENDING"
+        }
+      ]
     }
   ]
 }

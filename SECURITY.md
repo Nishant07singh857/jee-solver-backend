@@ -46,6 +46,18 @@ publishing details.
 - CI runs the test suite with a coverage floor, `pip-audit` on
   runtime + dev requirements, a Docker build + fail-closed smoke
   test, and CodeQL; Dependabot proposes updates weekly.
+- Secret-leak guards: credential filename patterns in
+  `.gitignore`/`.dockerignore` (including the default Firebase
+  download name `*firebase-adminsdk*.json`), a stdlib-only
+  secret-pattern scan inside the test suite
+  (`tests/test_no_secrets.py` + `scripts/check_secrets.py`, exact
+  path+rule allowlist for synthetic fixtures only), and
+  `.githooks/pre-commit` for staged files. GitHub secret
+  scanning + push protection remain owner settings to enable
+  and verify (DEPLOYMENT.md sections 1.7 and 6). Admin key
+  rotation policy: at least every 90 days and on team changes,
+  owner-responsible, in inventory -> new key -> env switch ->
+  verify -> revoke order (DEPLOYMENT.md section 1).
 
 ## Known limitations (honest list)
 
@@ -68,7 +80,7 @@ DEPLOYMENT.md step.
 | # | Category | State in this codebase |
 |---|---|---|
 | A01 | Broken access control | Token-derived uid on every route; ownership checks server-side; Firestore rules default-deny with server-only collections. **Owner:** rules must be deployed (DEPLOYMENT §2) or the client-side boundary does not exist. |
-| A02 | Cryptographic failures | No passwords handled here (Firebase Auth); credentials env/secret-store only, fail-closed startup; HSTS on https; no credential file loaded from the repo. **Owner:** revoke the historically committed Admin key (DEPLOYMENT §1) — until then this row is not closed. |
+| A02 | Cryptographic failures | No passwords handled here (Firebase Auth); credentials env/secret-store only, fail-closed startup; HSTS on https; no credential file loaded from the repo. **Owner:** rotate + revoke the historically committed Admin key in the DEPLOYMENT §1 order (inventory -> new key -> env switch -> verify -> revoke; immediate revoke only on abuse evidence) — until then this row is not closed. |
 | A03 | Injection | Pydantic-typed inputs with length caps; Firestore queries are parameterised by the SDK (no string-built queries); AI memory is sanitised at every boundary and passed as a JSON data block with a never-follow instruction, so stored prompt injection cannot steer later answers. FAISS index loading is pickle — owner-built index only. |
 | A04 | Insecure design | Economy is server-decided and idempotent (coins/scores/unlocks cannot be client-set); answer keys never leave the server; coming-soon items cannot be bought. Known design limit: the 29-question bank also ships in the frontend bundle for practice, so server-scored questions are look-up-able until a server-only set exists. |
 | A05 | Security misconfiguration | Startup env validation fails fast (production: https CORS only, no wildcard/localhost); interactive docs/OpenAPI disabled; security headers + no-store on API responses; non-root Docker image; CORS explicit allowlist. **Owner:** set `APP_ENV=production` and real origins. |

@@ -6,26 +6,86 @@ Code-side work is done; these steps are what make it real in
 production. Work top to bottom — the first two items are urgent
 and independent of any deploy.
 
-## 1. Revoke the old Firebase Admin key (urgent)
+## 1. Rotate + revoke the old Firebase Admin key (urgent)
 
 A Firebase service-account key was once committed to this public
-repo. Until it is revoked, anyone who cloned the repo may hold
-full Admin access to the Firebase project.
+repo. The file is no longer in the tree (verify, do not assume:
+`git ls-files | grep -i serviceaccount` must print nothing), but
+the key remains in Git history. Until it is revoked, anyone who
+cloned the repo may hold full Admin access to the Firebase
+project. **Order matters**: revoking first takes the live backend
+down if it still uses that key. Rotate in this order --
+inventory, new key, switch env, verify, then revoke -- unless
+you see evidence of active abuse (step 0.3), in which case
+revoke immediately and accept the downtime.
 
-1. Firebase Console → Project Settings → Service Accounts →
-   delete/revoke that key.
-2. Issue a new key and put it **only** in the hosting provider's
-   secret store as `FIREBASE_SERVICE_ACCOUNT_JSON` (single-line
-   JSON), or mount it outside the repo and set
-   `GOOGLE_APPLICATION_CREDENTIALS`. Never commit it, never put it
-   in an image layer or a build arg.
-3. In the repo, remove the file from the tree without opening it:
-   `git rm serviceAccountKey.json` (then commit via PR).
-4. Decide on history purge: the key remains in Git history until
-   history is rewritten (force-push; every clone breaks). After
-   revocation the historical key is useless, so purge is hygiene,
-   not an emergency — but if you do it, combine it with the Git
-   LFS migration in §7 so history is rewritten only once.
+0. **Inventory (before touching anything).**
+   1. Firebase Console -> Project Settings -> Service Accounts:
+      list the existing keys; identify the leaked one by
+      creation date. Keep key ids in a private note only --
+      never in chat, issues, or this repo.
+   2. List every place the old key is used: backend hosting env,
+      notification worker/cron, local scripts
+      (`generate_questions.py`, `scripts/*`), anywhere else. CI
+      does not use it (tests mock Firebase).
+   3. Google Cloud Console -> IAM -> Audit Logs: check the
+      service account's recent activity. Unknown IPs/operations
+      = incident: skip to step 4 (revoke now), then do steps
+      1-3 to bring the backend back on a new key.
+1. **Issue a new key.** Prefer a dedicated service account for
+   the backend with least-privilege roles; test/staging gets its
+   own project/key (see section 3). Put the new key **only** in
+   the hosting provider's secret store as
+   `FIREBASE_SERVICE_ACCOUNT_JSON` (single-line JSON), or mount
+   it outside the repo (`chmod 600`) and set
+   `GOOGLE_APPLICATION_CREDENTIALS`. The downloaded file is named
+   `<project>-firebase-adminsdk-<random>.json` -- `.gitignore`
+   covers that shape now, but never leave it in the repo folder,
+   an image layer, a build arg, chat, or email; delete the local
+   download copy when done.
+2. **Switch every consumer** from the inventory (0.2) to the new
+   key and restart/redeploy each so the new process picks it up
+   (`init_firebase()` runs at startup and fails closed).
+3. **Verify before revoking:** `GET /api/v1/health` and
+   `/api/v1/ready` green; real-account login + session sync; one
+   Firestore read+write flow (mock or quiz submit); logs free of
+   credential/config errors; audit log shows the new key in use.
+   Rollback at this point is just switching env back -- which is
+   why the old key is not revoked yet.
+4. **Revoke the old key** in the console (delete it). This is
+   the moment the history copy becomes useless. Monitor auth/
+   Firestore errors and failed attempts with the old key
+   afterwards. Record completion here with a date (never the
+   key value/id): _old key revoked: NOT YET (owner to fill in)._
+5. **Decide on the other secrets from that era.** If
+   `GEMINI_API_KEY`, `GROQ_API_KEY`, or a Redis password ever
+   entered the repo or a committed `.env`, rotate them the same
+   way; a history scan (gitleaks over all refs) is how you
+   confirm. Also verify Firebase web API key restrictions
+   (HTTP referrer / API restrictions) in the console -- the web
+   key is a public identifier, restrictions are its protection.
+6. **History purge decision (after revocation, hygiene only).**
+   Revocation is the fix; purge only cleans scanner alerts and
+   new clones, and cannot recall existing clones/forks. Not
+   purging is a valid choice for a small team. If you purge:
+   announce a freeze, keep an offline mirror backup, use
+   `git filter-repo --invert-paths --path serviceAccountKey.json`
+   on a fresh mirror clone, expire reflogs + gc, force-push all
+   branches/tags (branch protection temporarily relaxed), expect
+   every SHA to change and all clones/PRs to be recreated, and
+   combine with the Git LFS migration in section 7 so history is
+   rewritten only once.
+7. **Keep it from recurring.** Guards now in the repo:
+   `.gitignore`/`.dockerignore` credential filename patterns
+   (including `*firebase-adminsdk*.json`), a stdlib secret-scan
+   test in the suite (`tests/test_no_secrets.py`, runs in CI),
+   and `.githooks/pre-commit` (enable per clone:
+   `git config core.hooksPath .githooks`). Owner side: enable
+   GitHub secret scanning + **push protection** (section 6) and
+   record the verified date here: _push protection verified:
+   NOT YET (owner to fill in)._ Rotation policy: rotate the
+   Admin key at least every 90 days and whenever a team member
+   with access leaves; the owner is responsible.
 
 ## 2. Deploy Firestore rules
 
@@ -115,10 +175,39 @@ Firestore deploy steps that only the owner can do: deploy
 (`firebase deploy --only firestore:rules,firestore:indexes`) --
 the indexes file includes `quizResults (userId, completedAt)`,
 which dashboard/progress/results/revision queries require.
-Optionally add Firestore TTL policies on `expiresAt` in
-`quizSessions`, `mockAttempts`, `assessmentAttempts`, `battles`,
-`notifications` and `progressRecords` so expired docs delete
-themselves (expiry is enforced in code either way). Schedule
+Firestore TTL: put policies **only on `cleanupExpiresAt`**,
+never on `expiresAt`. `cleanupExpiresAt` is set only while a
+doc is abandoned-able and is nulled at the terminal transition,
+so cleanup can never delete submitted/finished history:
+
+| Collection | `cleanupExpiresAt` while in-flight | Terminal state |
+|---|---|---|
+| `quizSessions` | session expiry (+2h) | submitted -> `null` (result history kept) |
+| `mockAttempts` | attempt expiry | submitted -> `null` |
+| `assessmentAttempts` | attempt expiry | submitted -> `null` |
+| `battles` + `battlePrivate` | created +24h (shared, no orphans) | finished -> `null` on both; cancelled -> +7 days on both |
+| `notifications` | +180 days (genuine retention) | -- |
+| `progressRecords` | +90 days (genuine retention) | -- |
+
+Do NOT add an `expiresAt` TTL to `quizSessions`, `mockAttempts`,
+`assessmentAttempts`, `battles`, or `battlePrivate`: older docs
+still carry that field, and a TTL on it would delete submitted
+attempts and finished battles (orphaning `battlePrivate`). If
+such a policy already exists in the console, disable it before
+anything else. Legacy docs without `cleanupExpiresAt` are never
+TTL-deleted (code-side expiry still rejects them). Expiry is
+enforced in code either way; TTL is only storage hygiene, and
+deletion is not instant. Submitted/finished docs are retained
+until a deliberate product retention decision says otherwise.
+Index note: `firestore.indexes.json` no longer declares
+`quizSessions (uid, status)` (no query used it); after deploying
+indexes, delete that composite index manually in the console if
+it still exists -- removing it from the file does not always
+remove the live index. New declared indexes:
+`userProgress (userId, kind)` and
+`mistakeBank (userId, mastered, nextReviewDate)`, plus
+single-field exemptions (`fieldOverrides`) for large embedded
+fields no query uses. Schedule
 `python scripts/notification_worker.py --once` (plus `--reminders`
 daily / `--weekly` weekly) on cron/Cloud Scheduler for the
 notification outbox retry + reminder/weekly creators.

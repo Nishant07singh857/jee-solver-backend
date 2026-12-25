@@ -9,10 +9,15 @@ Data sources (verified against the frontend, 2026-12-23):
   ``subject``, ``difficulty`` and ``questions`` — a list of
   ``{question, userAnswer, correctAnswer, isCorrect, options,
   explanation, hint, subject, topic, timeSpentSeconds}``.
-- ``userProgress`` (written by ``quiz.js`` after each quiz and by
-  ``POST /questions/record-progress``): one document per
-  ``{uid}_{subject}_{topic}`` with ``userId``, ``subject``, ``topic``,
-  ``totalAttempts``, ``correctAttempts``, ``lastUpdated``.
+- ``userProgress`` topic aggregates (written server-side by
+  quiz-submit / ``POST /questions/record-progress``): one document
+  per ``{uid}_{subject}_{topic}`` with ``userId``, ``kind``
+  (``"topic_aggregate"`` on new writes), ``subject``, ``topic``,
+  ``totalAttempts``, ``correctAttempts``, ``lastUpdated``. The
+  same collection also holds client-written per-question revision
+  docs (``{uid}_revision_{questionId}``, ``kind="revision"``);
+  those are a different entity and are never counted as topic
+  aggregates (DB-05).
 
 ``quizResults`` is the primary source. ``userProgress`` is only used as a
 fallback when a user has no quiz results yet (e.g. only per-question
@@ -74,6 +79,26 @@ def _get_db():
         raise AnalyticsUnavailable(str(exc)) from exc
 
 
+def _is_topic_aggregate(row: dict[str, Any]) -> bool:
+    """True for userProgress topic aggregates, False for revision.
+
+    Dual-shape reader (DB-05): new aggregate writes carry
+    kind="topic_aggregate" and revision writes kind="revision";
+    legacy docs have no kind and are recognised by shape --
+    revision docs carry questionId/revisedCount and the
+    ``_revision_`` doc-id infix. Revision markers win over a
+    (client-forgeable) kind value.
+    """
+    if row.get("questionId") or "revisedCount" in row:
+        return False
+    if "_revision_" in str(row.get("id") or ""):
+        return False
+    kind = row.get("kind")
+    if kind is not None:
+        return kind == "topic_aggregate"
+    return True
+
+
 def _fetch_collection(db, name: str, uid: str) -> list[dict[str, Any]]:
     try:
         query = db.collection(name).where("userId", "==", uid)
@@ -101,13 +126,51 @@ def _fetch_collection(db, name: str, uid: str) -> list[dict[str, Any]]:
         raise AnalyticsUnavailable(str(exc)) from exc
 
 
+def _fetch_topic_progress(db, uid: str) -> list[dict[str, Any]]:
+    """Topic aggregates only, separate from revision docs (DB-05).
+
+    Two bounded queries merged by doc id: kind="topic_aggregate"
+    (index userId+kind; new writes) and the legacy userId scan
+    filtered by shape (pre-kind aggregates). Revision docs can no
+    longer push aggregates out of one shared arbitrary cap, and
+    legacy aggregates keep counting until rewritten with kind.
+    """
+    try:
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        queries = (
+            db.collection("userProgress")
+            .where("userId", "==", uid)
+            .where("kind", "==", "topic_aggregate"),
+            db.collection("userProgress").where("userId", "==", uid),
+        )
+        for query in queries:
+            docs = (
+                query.select([
+                    "userId", "kind", "subject", "topic",
+                    "totalAttempts", "correctAttempts",
+                    "questionId", "revisedCount",
+                ])
+                .limit(MAX_DOCS_PER_COLLECTION)
+                .stream()
+            )
+            for doc in docs:
+                data = doc.to_dict() or {}
+                data.setdefault("id", doc.id)
+                if _is_topic_aggregate(data):
+                    rows_by_id[doc.id] = data
+        return list(rows_by_id.values())
+    except Exception as exc:
+        logger.error("Failed reading userProgress for analytics: %s", exc)
+        raise AnalyticsUnavailable(str(exc)) from exc
+
+
 def fetch_user_data(uid: str, db=None) -> dict[str, Any]:
     """Return the raw rows analytics are computed from for ``uid``."""
     db = db if db is not None else _get_db()
     quiz_results = _fetch_collection(db, "quizResults", uid)
     # Only pay for the fallback read when there are no quiz results.
     user_progress = (
-        [] if quiz_results else _fetch_collection(db, "userProgress", uid)
+        [] if quiz_results else _fetch_topic_progress(db, uid)
     )
     return {"quiz_results": quiz_results, "user_progress": user_progress}
 

@@ -139,9 +139,21 @@ service cloud.firestore {
 
       allow create: if ownsField(request.resource.data)
         && request.resource.data.keys().hasOnly(
-             ['userId', 'question', 'options', 'correctAnswer',
-              'userAnswer', 'explanation', 'subject', 'topic', 'addedAt',
-              'nextReviewDate', 'reviewSchedule', 'reviewCount', 'mastered'])
+             ['userId', 'questionId', 'question', 'options',
+              'correctAnswer', 'userAnswer', 'explanation', 'subject',
+              'topic', 'addedAt', 'nextReviewDate', 'reviewSchedule',
+              'reviewCount', 'mastered', 'lastReviewed'])
+        // questionId (DB-04): deterministic-id dedupe key
+        // ({uid}_{questionId}); optional so legacy clients that do
+        // not send it yet still create, id-shaped when present.
+        && request.resource.data.get('questionId', '') is string
+        && request.resource.data.get('questionId', '').size() <= 200
+        && request.resource.data.get('questionId', '')
+             .matches('^[A-Za-z0-9_-]*$')
+        && (!('addedAt' in request.resource.data)
+            || request.resource.data.addedAt is timestamp
+            || (request.resource.data.addedAt is string
+                && request.resource.data.addedAt.size() <= 64))
         && request.resource.data.get('question', '') is string
         && request.resource.data.get('question', '').size() <= 5000
         && request.resource.data.get('explanation', '') is string
@@ -163,16 +175,30 @@ service cloud.firestore {
         && request.resource.data.get('reviewCount', 0) == 0
         && request.resource.data.get('mastered', false) == false;
 
+      // Update covers review progress AND the dedupe upsert reset
+      // (DB-04: same question wrong again on the deterministic
+      // {uid}_{questionId} doc resets the schedule instead of
+      // minting a duplicate). Identity fields (userId, questionId,
+      // question, options, correctAnswer, subject, topic,
+      // explanation) are NOT in the allowlist, so they cannot
+      // change after create. Note: rules cannot iterate list
+      // elements, so options/reviewSchedule element sizes are
+      // bounded only by list size + the 1 MiB doc limit.
       allow update: if ownsField(resource.data)
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['reviewCount', 'mastered', 'nextReviewDate',
-                       'lastReviewed'])
+                       'lastReviewed', 'reviewSchedule',
+                       'userAnswer', 'addedAt'])
         && request.resource.data.get('reviewCount', 0) is int
         && request.resource.data.get('reviewCount', 0) >= 0
         && request.resource.data.get('reviewCount', 0) <= 10
         && request.resource.data.get('mastered', false) is bool
         && request.resource.data.get('nextReviewDate', '') is string
         && request.resource.data.get('nextReviewDate', '').size() <= 64
+        && request.resource.data.get('reviewSchedule', []) is list
+        && request.resource.data.get('reviewSchedule', []).size() <= 10
+        && request.resource.data.get('userAnswer', '') is string
+        && request.resource.data.get('userAnswer', '').size() <= 2000
         && request.resource.data.get('lastReviewed', request.time)
              is timestamp;
 
@@ -194,11 +220,20 @@ service cloud.firestore {
 
       function validProgress(data) {
         return data.keys().hasOnly(
-                 ['userId', 'subject', 'topic', 'questionId',
+                 ['userId', 'kind', 'subject', 'topic', 'questionId',
                   'totalAttempts', 'correctAttempts', 'revisedCount',
                   'isBookmarked', 'isMastered', 'lastUpdated',
                   'firstRevised', 'lastRevised', 'revisedAt',
                   'masteredAt'])
+            // Entity discriminator (DB-05): aggregates are
+            // server-written with kind='topic_aggregate', client
+            // revision docs use kind='revision'; legacy docs have
+            // no kind. Both values are allowed here because a
+            // client merge-write on a server-stamped doc must not
+            // fail on the kind it did not write; counters stay
+            // server-owned either way.
+            && data.get('kind', 'revision')
+                 in ['topic_aggregate', 'revision']
             && data.get('userId', request.auth.uid) == request.auth.uid
             && data.get('subject', '') is string
             && data.get('subject', '').size() <= 100
@@ -247,16 +282,31 @@ service cloud.firestore {
     }
 
     // ----------------------------------------------------------------
-    // userBookmarks/{uid}: one doc per user, owner only.
+    // userBookmarks/{uid}: one doc per user, owner only, map of
+    // questionId -> bookmark. ONE canonical shape for new writes
+    // (DB-01, backend + client): a details object {questionId,
+    // question, options, correctAnswer, hint, explanation,
+    // subject, topic, bookmarkedAtEpoch} (minimal {questionId,
+    // bookmarkedAtEpoch} when details are unknown); removal
+    // deletes the key. Legacy values still stored -- true (old
+    // backend), false (old client remove), objects with a
+    // bookmarkedAt string, question-text keys -- must keep
+    // reading AND must not make the whole doc unwritable, so
+    // rules accept the legacy shapes during the transition and
+    // tighten only after a backfill drains them.
+    // Honest limit: Firestore rules cannot iterate map values,
+    // so per-object field validation is impossible for a
+    // map-of-objects; the bounds here are owner-only + <=500
+    // keys + the 1 MiB document limit. The backend additionally
+    // enforces an aggregate byte budget on its own writes.
     // ----------------------------------------------------------------
     match /userBookmarks/{uid} {
       allow get: if isSelf(uid);
       allow list: if false;
       allow create, update: if isSelf(uid)
-                            && request.resource.data.size() <= 500
-                            && request.resource.data.values()
-                                 .hasOnly([true]);
-      allow delete: if false;
+                            && request.resource.data.size() <= 500;
+      // Owner may delete their own bookmark doc (data control).
+      allow delete: if isSelf(uid);
     }
 
     // ----------------------------------------------------------------
@@ -341,6 +391,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /assessmentClaims/{docId} {
+      allow read, write: if false;
+    }
+    // mockClaims/{uid}__{difficulty}: per-user active mock attempt
+    // claim (DB-09). Server-only.
+    match /mockClaims/{docId} {
       allow read, write: if false;
     }
 
