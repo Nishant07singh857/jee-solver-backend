@@ -12,7 +12,8 @@ database): `users`, `questions`, `userProgress`, `userBookmarks`,
 `progressRecords`, `battles`, `battlePrivate` (server-only answer
 keys), `coinAwards`, `storePurchases`, `mockAttempts`,
 `assessmentAttempts`, `matchmakingClaims`, `assessmentClaims`,
-`notifications`. A full-database export
+`mockClaims`, `notifications`, `_health` (readiness probe doc,
+may not exist). A full-database export
 covers all of them; do not export a subset unless you mean to.
 
 ## What to enable first (owner console, one-time)

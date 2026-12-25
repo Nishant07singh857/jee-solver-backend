@@ -510,10 +510,155 @@ def _generated_id(subject: str, question: str) -> str:
 #        client-scored practice and claims no progress.
 #
 # Session answers are stored as a list (not a map) so question ids
-# need no escaping. Expiry is enforced on submit; expired docs are
-# left for a Firestore TTL policy on expiresAt (owner deploy step).
+# need no escaping. Expiry is enforced on submit; abandoned
+# (in-progress) docs are left for a Firestore TTL policy on
+# ``cleanupExpiresAt`` (owner deploy step, DEPLOYMENT.md). TTL must
+# NEVER be put on ``expiresAt`` for session/attempt/battle
+# collections: submitted/finished docs are history and must not be
+# deleted by the abandoned-doc cleanup. Terminal transitions null
+# BOTH fields, so even a mistaken expiresAt TTL cannot eat a
+# submitted result (DB-02).
 
 QUIZ_SESSION_TTL_SECONDS = 2 * 60 * 60  # 30-min quiz + generous slack
+
+# Firestore hard limit is 1 MiB per document. Per-field caps alone
+# do not bound the aggregate (30 questions x ~21k chars), so every
+# embedded-questions/result/bookmark write is fitted to a budget
+# well under the limit before it is stored (DB-08): explanations
+# and hints truncate first, questions drop last, the write itself
+# never fails on size.
+MAX_DOC_BYTES = 900_000
+SESSION_DOC_BUDGET_BYTES = 700_000
+
+
+def _estimate_doc_bytes(payload: Any) -> int:
+    """Rough serialized size (UTF-8 JSON) for budget checks."""
+    try:
+        return len(
+            json.dumps(
+                payload, ensure_ascii=False, default=str
+            ).encode("utf-8")
+        )
+    except (TypeError, ValueError):
+        return MAX_DOC_BYTES + 1
+
+
+def _truncate_field(rows: List[Dict[str, Any]], field: str,
+                    cap: Optional[int]) -> None:
+    for row in rows:
+        value = row.get(field)
+        if isinstance(value, str) and (cap is None or len(value) > cap):
+            row[field] = value[:cap] if cap else None
+
+
+def _fit_questions_to_budget(
+    questions: List[Dict[str, Any]],
+    budget: int = SESSION_DOC_BUDGET_BYTES,
+) -> List[Dict[str, Any]]:
+    """Copies of ``questions`` fitted to an aggregate byte budget.
+
+    Truncation order: explanation (2000 -> 500 -> None), then hint
+    (500 -> None), then drop trailing questions (keeping at least
+    one). Question/options/answer are never truncated -- scoring
+    depends on them.
+    """
+    fitted = [dict(q) for q in questions]
+    if _estimate_doc_bytes(fitted) <= budget:
+        return fitted
+    for field, cap in (
+        ("explanation", 2000), ("explanation", 500),
+        ("explanation", None), ("hint", 500), ("hint", None),
+    ):
+        _truncate_field(fitted, field, cap)
+        if _estimate_doc_bytes(fitted) <= budget:
+            return fitted
+    while len(fitted) > 1 and _estimate_doc_bytes(fitted) > budget:
+        fitted.pop()
+    return fitted
+
+
+def _fit_rows_to_budget(rows: List[Dict[str, Any]],
+                        budget: int) -> List[Dict[str, Any]]:
+    """Stored-result/snapshot rows fitted to ``budget`` bytes.
+
+    Same truncation ladder as questions; rows are never dropped
+    here (a stored result must keep every question's outcome).
+    """
+    fitted = [dict(r) for r in rows]
+    if _estimate_doc_bytes(fitted) <= budget:
+        return fitted
+    for field, cap in (
+        ("explanation", 2000), ("explanation", 500),
+        ("explanation", None), ("hint", 500), ("hint", None),
+    ):
+        _truncate_field(fitted, field, cap)
+        if _estimate_doc_bytes(fitted) <= budget:
+            break
+    return fitted
+
+
+# ---------- userBookmarks: one canonical shape (DB-01) ----------
+# Canonical value (every NEW write, backend and client): a details
+# object {questionId, question, options, correctAnswer, hint,
+# explanation, subject, topic, bookmarkedAtEpoch}; when the server
+# cannot resolve details (unknown id) the object is minimal
+# {questionId, bookmarkedAtEpoch}. Removal deletes the key.
+# Legacy shapes still in stored docs -- ``true`` (old backend),
+# ``false`` (old client remove), object with ``bookmarkedAt`` ISO
+# string, question-text keys -- are read by _normalize_bookmarks
+# below; nothing rewrites a whole legacy doc on toggle (that would
+# race client writes), each key converges when it is next toggled.
+BOOKMARK_LIMIT = 500
+BOOKMARK_EXPLANATION_CAP = 2000
+BOOKMARK_HINT_CAP = 500
+
+
+def _bookmark_value(question_id: str,
+                    question: Optional[Dict[str, Any]] = None) -> dict:
+    """Canonical bookmark object for ``question_id``."""
+    value: Dict[str, Any] = {
+        "questionId": question_id,
+        "bookmarkedAtEpoch": int(time.time()),
+    }
+    if question:
+        value.update({
+            "question": question.get("question"),
+            "options": list(question.get("options") or []),
+            "correctAnswer": question.get("correctAnswer"),
+            "hint": (question.get("hint") or None)
+                    and str(question["hint"])[:BOOKMARK_HINT_CAP],
+            "explanation": (question.get("explanation") or None)
+                           and str(question["explanation"])[
+                               :BOOKMARK_EXPLANATION_CAP],
+            "subject": question.get("subject"),
+            "topic": question.get("topic"),
+        })
+    return value
+
+
+def _normalize_bookmarks(data: Any) -> Dict[str, Optional[dict]]:
+    """Dual-shape reader: stored map -> {key: details | None}.
+
+    Object values pass through (details present); ``true`` means
+    bookmarked with no stored details (None); ``false``/null/junk
+    means not bookmarked and is omitted. Keys are returned as
+    stored (legacy question-text keys included) -- callers that
+    need ids use the value's questionId when present.
+    """
+    out: Dict[str, Optional[dict]] = {}
+    if not isinstance(data, dict):
+        return out
+    for key, value in data.items():
+        if value is True:
+            out[key] = None
+        elif isinstance(value, dict):
+            out[key] = value
+        # False / None / junk: not a bookmark.
+    return out
+
+
+def _active_bookmark_count(data: Any) -> int:
+    return len(_normalize_bookmarks(data))
 
 
 def _valid_bank_question(q_data: Any, allow_quarantined: bool = False) -> Optional[Dict[str, Any]]:
@@ -587,6 +732,115 @@ def _public_question(q: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# Pool fetch (DB-03): filter BEFORE limit, page with a cursor.
+# The old query limited to target*3 docs first and dropped
+# quarantined/malformed rows in memory, so a growing pending_review
+# backlog silently pushed approved questions out of the window.
+# Now: (1) approved rows via the (subject, reviewStatus, topic)
+# composite index, paged until enough valid candidates or the scan
+# cap; (2) only if still short of the target, a paged legacy scan
+# (rows without reviewStatus that are not quarantined AI rows --
+# _valid_bank_question decides) so pre-reviewStatus bank rows keep
+# serving until a backfill stamps them approved. Both scans are
+# cursor-paged and scan-capped; hitting a cap is logged, never
+# silent. Projection: only the fields validation/serving needs.
+POOL_PAGE_SIZE = 90
+POOL_MAX_SCAN = 900
+_POOL_FIELDS = [
+    "subject", "topic", "difficulty", "question", "options",
+    "answer_index", "correctAnswer", "hint", "explanation",
+    "reviewStatus", "source",
+]
+
+
+def _pool_page(query, cursor):
+    page_query = query.select(_POOL_FIELDS).limit(POOL_PAGE_SIZE)
+    if cursor is not None:
+        page_query = page_query.start_after(cursor)
+    return list(page_query.stream())
+
+
+def _fetch_pool_questions(client, subject: str,
+                          topic: Optional[str],
+                          target: int) -> List[Dict[str, Any]]:
+    """Valid, deduped pool candidates for a quiz (up to target*3)."""
+    want = target * 3
+    candidates: List[Dict[str, Any]] = []
+    seen_ids = set()
+    seen_hashes = set()
+
+    def absorb(docs) -> None:
+        for doc in docs:
+            if doc.id in seen_ids:
+                continue
+            seen_ids.add(doc.id)
+            valid = _valid_bank_question(doc.to_dict() or {})
+            if valid is None:
+                continue
+            content_hash = _content_hash(subject, valid["question"])
+            if content_hash in seen_hashes:
+                continue
+            seen_hashes.add(content_hash)
+            valid["id"] = doc.id
+            # Subject is the queried one even if the row is sloppy.
+            valid["subject"] = subject
+            candidates.append(valid)
+
+    col = client.collection("questions")
+    # (1) Approved rows first -- the quarantine filter is in the
+    # query now, not after the limit.
+    approved_query = (
+        col.where("subject", "==", subject)
+        .where("reviewStatus", "==", "approved")
+    )
+    if topic:
+        approved_query = approved_query.where("topic", "==", topic)
+    scanned = 0
+    cursor = None
+    while len(candidates) < want and scanned < POOL_MAX_SCAN:
+        docs = _pool_page(approved_query, cursor)
+        if not docs:
+            break
+        scanned += len(docs)
+        cursor = docs[-1]
+        absorb(docs)
+        if len(docs) < POOL_PAGE_SIZE:
+            break
+    if scanned >= POOL_MAX_SCAN and len(candidates) < want:
+        logger.warning(
+            "pool approved scan cap hit subject=%s scanned=%d "
+            "candidates=%d", subject, scanned, len(candidates),
+        )
+
+    # (2) Legacy supplement: rows with no reviewStatus (pre-
+    # quarantine bank) are invisible to query (1). Page the plain
+    # subject(/topic) query and let _valid_bank_question drop
+    # quarantined/malformed rows; dedupe by id/hash above means
+    # approved rows already collected are not double-counted.
+    if len(candidates) < target:
+        legacy_query = col.where("subject", "==", subject)
+        if topic:
+            legacy_query = legacy_query.where("topic", "==", topic)
+        scanned = 0
+        cursor = None
+        while len(candidates) < want and scanned < POOL_MAX_SCAN:
+            docs = _pool_page(legacy_query, cursor)
+            if not docs:
+                break
+            scanned += len(docs)
+            cursor = docs[-1]
+            absorb(docs)
+            if len(docs) < POOL_PAGE_SIZE:
+                break
+        if scanned >= POOL_MAX_SCAN and len(candidates) < target:
+            logger.warning(
+                "pool legacy scan cap hit subject=%s scanned=%d "
+                "candidates=%d target=%d",
+                subject, scanned, len(candidates), target,
+            )
+    return candidates[:want]
+
+
 def _progress_doc_id(uid: str, subject: str, topic: str) -> str:
     return f"{uid}_{subject}_{topic}"
 
@@ -608,6 +862,14 @@ def _apply_progress(transaction, client, uid: str,
             ref,
             {
                 "userId": uid,
+                # Entity discriminator (DB-05): userProgress also
+                # holds per-question revision docs (kind="revision",
+                # client-written). New aggregate writes stamp the
+                # kind so readers can query aggregates alone instead
+                # of sharing one arbitrary cap with revision docs;
+                # legacy docs without kind are recognised by shape
+                # (analytics_service._is_topic_aggregate).
+                "kind": "topic_aggregate",
                 "subject": subject,
                 "topic": topic,
                 "totalAttempts": firestore.Increment(attempts),
@@ -629,13 +891,17 @@ def _run_quiz_transaction(client, work):
 def _create_quiz_session(client, uid: str, subject: str, mode: str,
                          questions: List[Dict[str, Any]]):
     """Persist a quiz session (answer key server-only); return
-    (session_id, expires_at_epoch). Raises HTTPException(503) if the
-    session cannot be stored -- without storage there is no safe way
-    to serve a quiz, so callers must not fall back to leaking the key.
+    (session_id, expires_at_epoch, fitted_questions). The fitted
+    list is what was actually stored (doc-size budget, DB-08) --
+    callers must serve exactly that, never the pre-fit list.
+    Raises HTTPException(503) if the session cannot be stored --
+    without storage there is no safe way to serve a quiz, so
+    callers must not fall back to leaking the key.
     """
     session_id = uuid.uuid4().hex
     now = int(time.time())
     expires_at = now + QUIZ_SESSION_TTL_SECONDS
+    questions = _fit_questions_to_budget(questions)
     try:
         client.collection("quizSessions").document(session_id).set({
             "uid": uid,
@@ -644,10 +910,15 @@ def _create_quiz_session(client, uid: str, subject: str, mode: str,
             "status": "in_progress",
             "createdAtEpoch": now,
             "expiresAtEpoch": expires_at,
-            # Timestamp twin for an optional Firestore TTL policy on
-            # quizSessions.expiresAt (owner deploy step; expiry is
-            # enforced on submit either way).
+            # Abandoned-doc cleanup ONLY (DB-02): TTL goes on
+            # cleanupExpiresAt, never expiresAt. Both are nulled
+            # on submit so a submitted session is never deleted
+            # by cleanup; expiresAt stays as a twin while
+            # in-progress for older tooling.
             "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc),
+            "cleanupExpiresAt": datetime.fromtimestamp(
+                expires_at, timezone.utc
+            ),
             # Full questions incl. key -- server-only collection
             # (firestore.rules default-denies quizSessions).
             "questions": [
@@ -672,7 +943,7 @@ def _create_quiz_session(client, uid: str, subject: str, mode: str,
             status_code=503,
             detail="Could not start the quiz right now. Please try again.",
         ) from None
-    return session_id, expires_at
+    return session_id, expires_at, questions
 
 
 # ---------- Background Task ----------
@@ -703,7 +974,9 @@ def enrich_and_save_questions(questions: List[Dict[str, Any]]):
             content_hash = _content_hash(q["subject"], q["question"])
             doc_id = q.get("id") or f"q_{content_hash[:32]}"
             doc_ref = col.document(doc_id)
-            existing = doc_ref.get()
+            # Existence check only: field mask keeps the read tiny
+            # (the stored row carries the full question payload).
+            existing = doc_ref.get(field_paths=["reviewStatus"])
             if existing.exists:
                 # Dedupe: identical content already pooled (approved
                 # or pending) -- keep the existing row untouched.
@@ -826,40 +1099,20 @@ def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, curre
         )
 
     # 1. Try to fetch from Firestore first (Lightning Fast).
-    # Malformed legacy rows are filtered, never served (runtime #9).
+    # Filter-then-limit, cursor-paged (DB-03): approved rows via
+    # the composite index first, legacy no-reviewStatus rows as a
+    # supplement; malformed/quarantined rows are never served
+    # (runtime #9) and cannot push approved rows out of a window.
     from_bank = 0
     try:
         if style_mode:
             raise _SkipPool()
-        col = client.collection("questions")
-        query_ref = col.where("subject", "==", subject)
-        if req.topic and req.topic != "random":
-            query_ref = query_ref.where("topic", "==", req.topic)
-
-        # Use limit to avoid massive reads, pull a bit extra to sample
-        docs = query_ref.limit(target * 3).stream()
-        db_questions = []
-        for doc in docs:
-            valid = _valid_bank_question(doc.to_dict() or {})
-            if valid is None:
-                logger.warning(
-                    "Skipping malformed bank question %s", doc.id
-                )
-                continue
-            valid["id"] = doc.id
-            # Subject is the queried one even if the row is sloppy.
-            valid["subject"] = subject
-            db_questions.append(valid)
-
-        # Dedupe pool rows by content before sampling (M7).
-        seen_hashes = set()
-        unique_pool = []
-        for item in db_questions:
-            h = _content_hash(subject, item["question"])
-            if h not in seen_hashes:
-                seen_hashes.add(h)
-                unique_pool.append(item)
-        db_questions = unique_pool
+        topic = (
+            req.topic if req.topic and req.topic != "random" else None
+        )
+        db_questions = _fetch_pool_questions(
+            client, subject, topic, target
+        )
         if len(db_questions) >= target:
             import random
             out = random.sample(db_questions, target)
@@ -954,9 +1207,10 @@ def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, curre
             background_tasks.add_task(enrich_and_save_questions, generated)
 
     # 3. Persist the answer key server-side, return only public fields.
-    session_id, expires_at = _create_quiz_session(
+    session_id, expires_at, out = _create_quiz_session(
         client, uid, subject, mode, out
     )
+    from_bank = min(from_bank, len(out))
 
     return {
         "sessionId": session_id,
@@ -1045,7 +1299,7 @@ def bank_quiz(req: BankQuizRequest, current_user: dict = Depends(enforce_write_r
             ),
         )
 
-    session_id, expires_at = _create_quiz_session(
+    session_id, expires_at, out = _create_quiz_session(
         client, uid, req.subject, "json", out
     )
     return {
@@ -1228,6 +1482,40 @@ def quiz_submit(req: QuizSubmitRequest, current_user: dict = Depends(enforce_wri
             "results": results,
         }
         _apply_progress(transaction, client, uid, per_topic)
+        # Doc-size budget (DB-08): the session doc already embeds
+        # the full questions; the stored result must fit in what
+        # is left of the 1 MiB limit. The response keeps full
+        # explanations -- only the stored copy truncates.
+        stored_result = dict(result)
+        stored_result["results"] = _fit_rows_to_budget(
+            results,
+            max(50_000, MAX_DOC_BYTES
+                - _estimate_doc_bytes(questions) - 10_000),
+        )
+        snapshot = _fit_rows_to_budget(
+            [
+                {
+                    "questionId": q.get("id"),
+                    "question": q.get("question"),
+                    "userAnswer": (
+                        (q.get("options") or [])[r["selectedIndex"]]
+                        if r["selectedIndex"] is not None
+                        and r["selectedIndex"]
+                        < len(q.get("options") or [])
+                        else None
+                    ),
+                    "correctAnswer": r["correctAnswer"],
+                    "isCorrect": r["isCorrect"],
+                    "options": q.get("options") or [],
+                    "explanation": r["explanation"],
+                    "hint": r["hint"],
+                    "subject": r["subject"],
+                    "topic": r["topic"],
+                }
+                for q, r in zip(questions, results)
+            ],
+            SESSION_DOC_BUDGET_BYTES,
+        )
         # Server-written quizResults (features/quality H2): every
         # server quiz now lands in progress/results/dashboard data,
         # written by the server from its own scoring -- clients can
@@ -1262,26 +1550,7 @@ def quiz_submit(req: QuizSubmitRequest, current_user: dict = Depends(enforce_wri
                 "subject": session.get("subject") or "General",
                 "difficulty": session.get("mode") or "quiz",
                 "source": "server",
-                "questions": [
-                    {
-                        "question": q.get("question"),
-                        "userAnswer": (
-                            (q.get("options") or [])[r["selectedIndex"]]
-                            if r["selectedIndex"] is not None
-                            and r["selectedIndex"]
-                            < len(q.get("options") or [])
-                            else None
-                        ),
-                        "correctAnswer": r["correctAnswer"],
-                        "isCorrect": r["isCorrect"],
-                        "options": q.get("options") or [],
-                        "explanation": r["explanation"],
-                        "hint": r["hint"],
-                        "subject": r["subject"],
-                        "topic": r["topic"],
-                    }
-                    for q, r in zip(questions, results)
-                ],
+                "questions": snapshot,
             },
         )
         transaction.set(
@@ -1289,7 +1558,11 @@ def quiz_submit(req: QuizSubmitRequest, current_user: dict = Depends(enforce_wri
             {
                 "status": "submitted",
                 "submittedAtEpoch": int(time.time()),
-                "result": result,
+                "result": stored_result,
+                # Terminal state (DB-02): a submitted session is
+                # history, never abandoned-doc cleanup fodder.
+                "expiresAt": None,
+                "cleanupExpiresAt": None,
             },
             merge=True,
         )
@@ -1348,6 +1621,7 @@ def offline_result(req: OfflineResultRequest, current_user: dict = Depends(enfor
         correct += 1 if is_correct else 0
         subjects.add(q.get("subject") or "General")
         rows.append({
+            "questionId": answer.questionId,
             "question": q.get("question"),
             "userAnswer": options[selected] if selected is not None else None,
             "correctAnswer": q.get("correctAnswer"),
@@ -1410,7 +1684,10 @@ def offline_result(req: OfflineResultRequest, current_user: dict = Depends(enfor
             "subject": subject,
             "difficulty": "offline",
             "source": "offline",
-            "questions": rows,
+            # Aggregate doc-size budget (DB-08), same ladder.
+            "questions": _fit_rows_to_budget(
+                rows, SESSION_DOC_BUDGET_BYTES
+            ),
         })
         return summary
 
@@ -1425,6 +1702,63 @@ def offline_result(req: OfflineResultRequest, current_user: dict = Depends(enfor
             detail="Could not save the offline result. "
                    "Please try again later.",
         ) from None
+
+
+def _lookup_question_details(client, question_id: str):
+    """Bank/pool details for a bookmark snapshot, or None.
+
+    Built-in bank first (no read), then the pool including
+    quarantined rows the user just generated (bookmarking your own
+    question is not serving it to others). Unknown ids return None
+    and the bookmark is stored minimal -- the toggle must not fail
+    just because details cannot be resolved.
+    """
+    try:
+        for entry in mock_bank.load_bank():
+            if entry.get("id") == question_id:
+                return _valid_bank_question(entry)
+    except Exception:
+        logger.exception("Built-in bank unavailable for bookmark")
+    try:
+        q_doc = client.collection("questions").document(question_id).get()
+    except Exception:
+        logger.exception("Failed to load question for bookmark")
+        return None
+    if not q_doc.exists:
+        return None
+    return _valid_bank_question(
+        q_doc.to_dict() or {}, allow_quarantined=True
+    )
+
+
+def _check_bookmark_budget(current: dict, question_id: str,
+                           value: dict) -> None:
+    """Aggregate doc-size guard for userBookmarks (DB-08).
+
+    500 detail objects can exceed the 1 MiB doc limit long before
+    the key cap; reject the new bookmark honestly instead of
+    letting the write fail (or silently truncating someone else's
+    stored bookmark).
+    """
+    active = _normalize_bookmarks(current)
+    if question_id not in active and len(active) >= BOOKMARK_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Bookmark limit reached (500). Remove some "
+                "bookmarks first."
+            ),
+        )
+    merged = dict(current)
+    merged[question_id] = value
+    if _estimate_doc_bytes(merged) > MAX_DOC_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Bookmark storage is full. Remove some bookmarks "
+                "first."
+            ),
+        )
 
 
 @router.post("/record-progress")
@@ -1466,27 +1800,38 @@ def record_progress(req: ProgressRequest, current_user: dict = Depends(enforce_w
 
     if req.selectedIndex is None:
         # Bookmark-only path: no progress counters move. Bounded
-        # (M9): strict id shape (model) + a hard cap on stored keys
-        # so arbitrary keys cannot grow the doc without limit.
+        # (M9): strict id shape (model) + a hard cap on ACTIVE
+        # bookmarks (legacy false entries do not count, DB-01)
+        # + an aggregate doc-size budget (DB-08). New writes use
+        # the one canonical details-object shape; removal deletes
+        # the key (never writes false).
         try:
             bookmarks_ref = client.collection("userBookmarks").document(uid)
             if req.isBookmarked:
                 existing = bookmarks_ref.get()
                 current = (existing.to_dict() or {}) if existing.exists else {}
-                if req.questionId not in current and len(current) >= 500:
+                active = _normalize_bookmarks(current)
+                if (
+                    req.questionId not in active
+                    and len(active) >= BOOKMARK_LIMIT
+                ):
                     raise HTTPException(
                         status_code=400,
                         detail="Bookmark limit reached (500). Remove some bookmarks first.",
                     )
-            bookmarks_ref.set(
-                {
-                    req.questionId: (
-                        True if req.isBookmarked
-                        else firestore.DELETE_FIELD
-                    )
-                },
-                merge=True,
-            )
+                value = _bookmark_value(
+                    req.questionId,
+                    _lookup_question_details(client, req.questionId),
+                )
+                _check_bookmark_budget(current, req.questionId, value)
+                bookmarks_ref.set(
+                    {req.questionId: value}, merge=True
+                )
+            else:
+                bookmarks_ref.set(
+                    {req.questionId: firestore.DELETE_FIELD},
+                    merge=True,
+                )
         except HTTPException:
             raise
         except Exception:
@@ -1556,8 +1901,20 @@ def record_progress(req: ProgressRequest, current_user: dict = Depends(enforce_w
         f"{uid}_{req.questionId}"
     )
 
+    bookmarks_ref = client.collection("userBookmarks").document(uid)
+
     def work(transaction):
         marker = transaction.get(marker_ref)
+        # Read bookmarks before any write (transaction rule) when
+        # this call also bookmarks: cap + doc-size budget checks
+        # need the current doc (DB-01/DB-08).
+        current_bookmarks = {}
+        if req.isBookmarked:
+            bookmarks_doc = transaction.get(bookmarks_ref)
+            current_bookmarks = (
+                (bookmarks_doc.to_dict() or {})
+                if bookmarks_doc.exists else {}
+            )
         if marker.exists:
             # Retention (M9/M10): a marker older than 90 days no
             # longer blocks relearning the same question.
@@ -1567,25 +1924,44 @@ def record_progress(req: ProgressRequest, current_user: dict = Depends(enforce_w
             except (TypeError, ValueError):
                 recorded = 0
             if int(time.time()) - recorded < 90 * 24 * 3600:
+                if req.isBookmarked:
+                    # Already-recorded attempt: the bookmark toggle
+                    # still applies (canonical object shape).
+                    value = _bookmark_value(req.questionId, question)
+                    _check_bookmark_budget(
+                        current_bookmarks, req.questionId, value
+                    )
+                    transaction.set(
+                        bookmarks_ref,
+                        {req.questionId: value},
+                        merge=True,
+                    )
                 return True  # already recorded; counters untouched
         _apply_progress(
             transaction, client, uid,
             {(subject, topic): [1, 1 if is_correct else 0]},
+        )
+        marker_expires = datetime.fromtimestamp(
+            int(time.time()) + 90 * 24 * 3600, timezone.utc
         )
         transaction.set(marker_ref, {
             "uid": uid,
             "questionId": req.questionId,
             "isCorrect": is_correct,
             "recordedAtEpoch": int(time.time()),
-            # TTL twin for an optional Firestore TTL policy.
-            "expiresAt": datetime.fromtimestamp(
-                int(time.time()) + 90 * 24 * 3600, timezone.utc
-            ),
+            # Genuine 90-day retention: TTL on cleanupExpiresAt
+            # (expiresAt twin kept for older tooling).
+            "expiresAt": marker_expires,
+            "cleanupExpiresAt": marker_expires,
         })
         if req.isBookmarked:
+            value = _bookmark_value(req.questionId, question)
+            _check_bookmark_budget(
+                current_bookmarks, req.questionId, value
+            )
             transaction.set(
-                client.collection("userBookmarks").document(uid),
-                {req.questionId: True},
+                bookmarks_ref,
+                {req.questionId: value},
                 merge=True,
             )
         return False

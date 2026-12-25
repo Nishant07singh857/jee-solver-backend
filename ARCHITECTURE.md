@@ -111,7 +111,8 @@ predicted rank: a student with no data gets `has_data: false` and
 |---|---|---|---|
 | `users/{uid}` | client (profile fields, allowlisted) + backend (coins, unlocks, streak) | own doc only | profile + economy state |
 | `quizResults` | backend only (quiz-submit from server scoring; offline-result re-scored from the server bank) | own docs only | practice history; clients cannot create (forge-proof) |
-| `mistakeBank`, `userBookmarks` | client, owner-checked by rules | own docs only | revision, bookmarks |
+| `mistakeBank` | client, owner-checked by rules (deterministic `{uid}_{questionId}` dedupe id) | own docs only | revision mistakes |
+| `userBookmarks/{uid}` | client + backend, one canonical details-object shape (legacy `true`/`false` values still read) | own doc only | bookmarks |
 | `userProgress` | backend (attempt counters) + client (revision/bookmark flags only; counters immutable in rules) | own docs only | per-topic progress |
 | `questions` | backend (generate-quiz background save, `generate_questions.py`) | never — docs carry answer keys | shared pool; AI rows quarantined `pending_review` until owner approval |
 | `battles/{id}` | backend only | participants, read-only | public battle state |
@@ -119,10 +120,11 @@ predicted rank: a student with no data gets `has_data: false` and
 | `mockAttempts`, `assessmentAttempts` | backend only | never | attempts + server-held keys/scores |
 | `coinAwards` | backend only | never | once-only coin award ledger |
 | `storePurchases` | backend only | never | purchase ledger/receipts |
-| `matchmakingClaims`, `assessmentClaims` | backend only | never | per-user active-slot claims (concurrency) |
+| `matchmakingClaims`, `assessmentClaims`, `mockClaims` | backend only | never | per-user active-slot claims (concurrency) |
 | `quizSessions`, `progressRecords` | backend only | never | quiz sessions + server-verified progress |
-| `notifications` | backend only | own docs, read-only | in-app notifications + email/push outbox |
-| `cache` | backend only | never | shared TTL cache entries (Redis alternative) |
+| `notifications` | backend only | never (own records via backend API only) | in-app notifications + email/push outbox |
+
+TTL cleanup uses `cleanupExpiresAt` only (set while a session/attempt/battle is in-flight, nulled when submitted/finished; `battlePrivate` shares the battle's cleanup time) -- never put a TTL policy on `expiresAt` for those collections (DEPLOYMENT.md section 5).
 
 Rules summary (`firestore.rules`): default deny at the bottom,
 owner-only access for student data, economy/score fields writable

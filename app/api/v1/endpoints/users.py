@@ -517,6 +517,7 @@ def update_coins(request: UpdateCoins, current_user: dict = Depends(enforce_writ
                     "refId": request.battleId,
                     "reason": outcome,
                     "coins": award,
+                    "createdAtEpoch": int(time.time()),
                 },
             )
             return {
@@ -626,7 +627,9 @@ def _participant_key(battle: dict, uid: str) -> Optional[str]:
 def _battle_display_name(db, current_user: dict, uid: str) -> str:
     """Name from the server record / verified token, never the client."""
     try:
-        doc = db.collection("users").document(uid).get()
+        doc = db.collection("users").document(uid).get(
+            field_paths=["displayName"]
+        )
         data = (doc.to_dict() or {}) if doc.exists else {}
         name = data.get("displayName")
         if isinstance(name, str) and name.strip():
@@ -641,7 +644,46 @@ def _battle_display_name(db, current_user: dict, uid: str) -> str:
     return "Player"
 
 
-def _finish_battle(transaction, db, battle_id, battle, winner_uid, reason, now):
+# Battle cleanup / TTL (DB-02): TTL goes on ``cleanupExpiresAt``
+# only, never ``expiresAt``. Waiting/playing (abandoned) battles
+# and their battlePrivate twin share one cleanup time so neither
+# orphans the other; finished battles null both fields (history +
+# coin-claim verification must survive); cancelled waiting rooms
+# get a short cleanup window on both docs.
+BATTLE_CLEANUP_SECONDS = 24 * 3600
+BATTLE_CANCELLED_CLEANUP_SECONDS = 7 * 24 * 3600
+
+
+def _battle_cleanup_time(battle: dict, now: float):
+    created = battle.get("createdAtEpoch")
+    base = created if isinstance(created, (int, float)) else now
+    return datetime.fromtimestamp(
+        base + BATTLE_CLEANUP_SECONDS, timezone.utc
+    )
+
+
+def _ensure_battle_cleanup(battle: dict, private=None, now=None):
+    """Stamp cleanup fields on legacy in-flight docs if missing."""
+    now = time.time() if now is None else now
+    if battle.get("status") in ("finished",):
+        battle["expiresAt"] = None
+        battle["cleanupExpiresAt"] = None
+        if private is not None:
+            private["expiresAt"] = None
+            private["cleanupExpiresAt"] = None
+        return
+    cleanup = battle.get("cleanupExpiresAt")
+    if cleanup is None and battle.get("status") != "cancelled":
+        cleanup = _battle_cleanup_time(battle, now)
+        battle["cleanupExpiresAt"] = cleanup
+        battle.setdefault("expiresAt", cleanup)
+    if private is not None and private.get("cleanupExpiresAt") is None:
+        private["cleanupExpiresAt"] = cleanup
+        private.setdefault("expiresAt", cleanup)
+
+
+def _finish_battle(transaction, db, battle_id, battle, winner_uid,
+                   reason, now, private=None):
     """Mark finished + award P1 coins/battleWins exactly once.
 
     Caller must already have read the battle, both user docs and both
@@ -698,7 +740,26 @@ def _finish_battle(transaction, db, battle_id, battle, winner_uid, reason, now):
         )
         coins[player_uid] = award
     battle["coinsAwarded"] = coins
+    # Terminal (DB-02): finished battle + its private twin are
+    # history; cleanup must never delete either (orphan/private
+    # leak and lost coin-claim verification otherwise).
+    battle["expiresAt"] = None
+    battle["cleanupExpiresAt"] = None
     transaction.set(db.collection("battles").document(battle_id), battle)
+    if private is not None:
+        # Caller already read/mutated the private doc: write it
+        # once, whole, with cleanup nulled.
+        private["expiresAt"] = None
+        private["cleanupExpiresAt"] = None
+        transaction.set(
+            db.collection("battlePrivate").document(battle_id), private
+        )
+    else:
+        transaction.set(
+            db.collection("battlePrivate").document(battle_id),
+            {"expiresAt": None, "cleanupExpiresAt": None},
+            merge=True,
+        )
     # In-memory only (set after the doc write): the caller notifies
     # both players once, outside the transaction. Popped before any
     # response is built, so it never reaches Firestore or clients.
@@ -785,7 +846,7 @@ def _advance_battle(db, battle_id: str, uid: str) -> dict:
                 }
                 player["answered"] = True
         _apply_locked_points(battle, private, index)
-        transaction.set(private_ref, private)
+        _ensure_battle_cleanup(battle, private, now)
 
         if index >= len(battle["questions"]) - 1:
             score1 = battle["player1"]["score"]
@@ -796,7 +857,8 @@ def _advance_battle(db, battle_id: str, uid: str) -> dict:
             elif score2 > score1:
                 winner = battle["player2"]["uid"]
             return _finish_battle(
-                transaction, db, battle_id, battle, winner, "score", now
+                transaction, db, battle_id, battle, winner, "score",
+                now, private=private,
             )
         battle.pop("_txn", None)
         battle["currentQuestionIndex"] = index + 1
@@ -806,6 +868,7 @@ def _advance_battle(db, battle_id: str, uid: str) -> dict:
         battle["questionDeadlineEpoch"] = now + QUESTION_SECONDS
         battle["bothAnsweredAtEpoch"] = None
         battle["revealedCorrectIndex"] = None
+        transaction.set(private_ref, private)
         transaction.set(battle_ref, battle)
         return battle
 
@@ -868,7 +931,19 @@ def _cancel_waiting_room(db, battle_id: str) -> None:
         data = (doc.to_dict() or {}) if doc.exists else {}
         if data.get("status") == "waiting":
             data["status"] = "cancelled"
+            cleanup = datetime.fromtimestamp(
+                time.time() + BATTLE_CANCELLED_CLEANUP_SECONDS,
+                timezone.utc,
+            )
+            data["expiresAt"] = cleanup
+            data["cleanupExpiresAt"] = cleanup
             transaction.set(ref, data)
+            # Private twin shares the cleanup time: no orphan.
+            transaction.set(
+                db.collection("battlePrivate").document(battle_id),
+                {"expiresAt": cleanup, "cleanupExpiresAt": cleanup},
+                merge=True,
+            )
 
     _run_transaction(db, cancel)
 
@@ -1035,6 +1110,7 @@ def battle_matchmake(
                     data["status"] = "playing"
                     data["questionStartedAtEpoch"] = started
                     data["questionDeadlineEpoch"] = started + QUESTION_SECONDS
+                    _ensure_battle_cleanup(data, now=started)
                     transaction.set(ref, data)
                     return data
 
@@ -1072,16 +1148,25 @@ def battle_matchmake(
             "coinsAwarded": None,
             "createdAtEpoch": now,
             "waitingExpiresAtEpoch": now + WAITING_TTL_SECONDS,
-            # TTL twin for an optional Firestore TTL policy.
+            # Abandoned-doc cleanup only (DB-02): TTL on
+            # cleanupExpiresAt, shared with battlePrivate so
+            # neither orphans; both nulled when finished.
             "expiresAt": datetime.fromtimestamp(
-                now + 24 * 3600, timezone.utc
+                now + BATTLE_CLEANUP_SECONDS, timezone.utc
+            ),
+            "cleanupExpiresAt": datetime.fromtimestamp(
+                now + BATTLE_CLEANUP_SECONDS, timezone.utc
             ),
         }
         # Private record first: a public battle must never exist
         # without its server-side answer key.
-        db.collection("battlePrivate").document(battle_id).set(
-            {"questions": private_questions, "answers": {}}
-        )
+        db.collection("battlePrivate").document(battle_id).set({
+            "questions": private_questions,
+            "answers": {},
+            "createdAtEpoch": now,
+            "expiresAt": battle["expiresAt"],
+            "cleanupExpiresAt": battle["cleanupExpiresAt"],
+        })
         db.collection("battles").document(battle_id).set(battle)
         owner = _claim_active_battle(db, uid, battle_id)
         if owner != battle_id:
@@ -1249,6 +1334,7 @@ def battle_answer(
                 _apply_locked_points(
                     battle, private, request.questionIndex
                 )
+            _ensure_battle_cleanup(battle, private, now)
             transaction.set(private_ref, private)
             transaction.set(battle_ref, battle)
             return {
@@ -1330,7 +1416,18 @@ def battle_leave(
             if battle.get("status") == "waiting":
                 battle["status"] = "cancelled"
                 battle["finishedAtEpoch"] = now
+                cleanup = datetime.fromtimestamp(
+                    now + BATTLE_CANCELLED_CLEANUP_SECONDS, timezone.utc
+                )
+                battle["expiresAt"] = cleanup
+                battle["cleanupExpiresAt"] = cleanup
                 transaction.set(battle_ref, battle)
+                transaction.set(
+                    db.collection("battlePrivate").document(battle_id),
+                    {"expiresAt": cleanup,
+                     "cleanupExpiresAt": cleanup},
+                    merge=True,
+                )
                 return battle
             if battle.get("status") != "playing":
                 return battle
@@ -1556,6 +1653,69 @@ def select_avatar(request: AvatarSelect, current_user: dict = Depends(enforce_wr
 # only then reveals correct answers/explanations. The old
 # client-asserted /users/mock-claim is retired (410, no coins).
 
+
+def _mock_claim_id(uid: str, difficulty: str) -> str:
+    """Per-(user, difficulty) active-attempt claim doc id (DB-09).
+
+    Assessment/battle already claim their active slot in a
+    transaction; mock start used to query-then-set with no claim,
+    so concurrent starts minted several in-progress attempts.
+    Per-difficulty keeps the old semantics (a standard attempt
+    does not block an advanced one).
+    """
+    return f"{uid}__{difficulty}"
+
+
+def _mock_resumable(attempt: dict, uid: str, difficulty: str,
+                    now: int) -> bool:
+    if attempt.get("uid") != uid:
+        return False
+    if attempt.get("status") != "in_progress":
+        return False
+    if attempt.get("difficulty", "standard") != difficulty:
+        return False
+    try:
+        return int(attempt.get("expiresAtEpoch", 0)) > now
+    except (TypeError, ValueError):
+        return False
+
+
+def _mock_start_response(attempt_id: str, attempt: dict,
+                         resumed: bool):
+    """Public start payload from a stored attempt, or None."""
+    bank_by = bank_by_id()
+    questions = []
+    for qid in attempt.get("questionIds") or []:
+        question = bank_by.get(qid)
+        if question is None:
+            continue
+        order = (attempt.get("optionOrders") or {}).get(qid) or list(
+            range(len(question["options"]))
+        )
+        questions.append(public_question(
+            question, [question["options"][i] for i in order]
+        ))
+    if not questions:
+        return None
+    response = {
+        "success": True,
+        "attemptId": attempt_id,
+        "difficulty": attempt.get("difficulty", "standard"),
+        "total": len(questions),
+        "maxScore": len(questions) * MOCK_MARKS_CORRECT,
+        "durationSeconds": (
+            attempt.get("durationSeconds")
+            or len(questions) * MOCK_SECONDS_PER_QUESTION
+        ),
+        "startedAtEpoch": attempt.get("createdAtEpoch"),
+        "expiresAtEpoch": attempt.get("expiresAtEpoch"),
+        "questions": questions,
+    }
+    if resumed:
+        response["resumed"] = True
+    return response
+
+
 @router.post("/mock/start")
 def mock_start(
     request: Optional[MockStart] = None,
@@ -1589,46 +1749,58 @@ def mock_start(
                     detail="The Advanced mock test is locked. Unlock it in the store first.",
                 )
 
-        # Resume an unexpired in-progress attempt instead of minting
-        # a new one on every retry/refresh (M10 idempotent start).
+        # Resume an unexpired in-progress attempt instead of
+        # minting a new one on every retry/refresh (M10). The
+        # claim doc is checked first; the bounded query remains
+        # as a fallback for pre-claim attempts, and a resumed
+        # legacy attempt is adopted into the claim.
         now_check = int(time.time())
+        claim_ref = db.collection("mockClaims").document(
+            _mock_claim_id(uid, request.difficulty)
+        )
+        claim_doc = claim_ref.get()
+        if claim_doc.exists:
+            claimed_id = (claim_doc.to_dict() or {}).get("attemptId")
+            if claimed_id:
+                doc = db.collection("mockAttempts").document(
+                    claimed_id
+                ).get()
+                attempt = (doc.to_dict() or {}) if doc.exists else {}
+                if doc.exists and _mock_resumable(
+                    attempt, uid, request.difficulty, now_check
+                ):
+                    response = _mock_start_response(
+                        doc.id, attempt, resumed=True
+                    )
+                    if response is not None:
+                        return response
         for snap in (
             db.collection("mockAttempts")
             .where("uid", "==", uid)
             .where("status", "==", "in_progress")
+            .select([
+                "uid", "difficulty", "status", "questionIds",
+                "optionOrders", "createdAtEpoch", "expiresAtEpoch",
+                "durationSeconds",
+            ])
             .limit(5)
             .stream()
         ):
             attempt = snap.to_dict() or {}
-            try:
-                exp = int(attempt.get("expiresAtEpoch", 0))
-            except (TypeError, ValueError):
-                continue
-            if exp > now_check and attempt.get("difficulty", "standard") == request.difficulty:
-                bank_by = bank_by_id()
-                resumed_questions = []
-                for qid in attempt.get("questionIds") or []:
-                    question = bank_by.get(qid)
-                    if question is None:
-                        continue
-                    order = (attempt.get("optionOrders") or {}).get(qid) or list(range(len(question["options"])))
-                    resumed_questions.append(public_question(
-                        question,
-                        [question["options"][i] for i in order],
-                    ))
-                if resumed_questions:
-                    return {
-                        "success": True,
+            if _mock_resumable(
+                attempt, uid, request.difficulty, now_check
+            ):
+                response = _mock_start_response(
+                    snap.id, attempt, resumed=True
+                )
+                if response is not None:
+                    claim_ref.set({
+                        "uid": uid,
                         "attemptId": snap.id,
                         "difficulty": request.difficulty,
-                        "total": len(resumed_questions),
-                        "maxScore": len(resumed_questions) * MOCK_MARKS_CORRECT,
-                        "durationSeconds": attempt.get("durationSeconds") or len(resumed_questions) * MOCK_SECONDS_PER_QUESTION,
-                        "startedAtEpoch": attempt.get("createdAtEpoch"),
-                        "expiresAtEpoch": exp,
-                        "resumed": True,
-                        "questions": resumed_questions,
-                    }
+                        "claimedAtEpoch": now_check,
+                    })
+                    return response
         bank = list(load_bank())
         rng = random.SystemRandom()
         rng.shuffle(bank)
@@ -1638,19 +1810,12 @@ def mock_start(
         expires_at = now + duration_seconds + MOCK_SUBMIT_GRACE_SECONDS
         question_ids = []
         option_orders = {}
-        questions = []
         for question in bank:
             order = list(range(len(question["options"])))
             rng.shuffle(order)
             question_ids.append(question["id"])
             option_orders[question["id"]] = order
-            questions.append(
-                public_question(
-                    question,
-                    [question["options"][i] for i in order],
-                )
-            )
-        db.collection("mockAttempts").document(attempt_id).set({
+        attempt = {
             "uid": uid,
             "difficulty": request.difficulty,
             "status": "in_progress",
@@ -1659,19 +1824,52 @@ def mock_start(
             "createdAtEpoch": now,
             "expiresAtEpoch": expires_at,
             "durationSeconds": duration_seconds,
+            # Abandoned-doc cleanup only (DB-02); both nulled on
+            # submit so a submitted attempt is never TTL-deleted.
             "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc),
-        })
-        return {
-            "success": True,
-            "attemptId": attempt_id,
-            "difficulty": request.difficulty,
-            "total": len(questions),
-            "maxScore": len(questions) * MOCK_MARKS_CORRECT,
-            "durationSeconds": duration_seconds,
-            "startedAtEpoch": now,
-            "expiresAtEpoch": expires_at,
-            "questions": questions,
+            "cleanupExpiresAt": datetime.fromtimestamp(
+                expires_at, timezone.utc
+            ),
         }
+        attempt_ref = db.collection("mockAttempts").document(attempt_id)
+
+        def claim_work(transaction):
+            # Transactional claim (DB-09): concurrent starts race
+            # on this one doc; the loser returns the winner's
+            # attempt instead of minting a second active attempt.
+            claim = transaction.get(claim_ref)
+            existing_id = (
+                (claim.to_dict() or {}).get("attemptId")
+                if claim.exists else None
+            )
+            if existing_id and existing_id != attempt_id:
+                doc = transaction.get(
+                    db.collection("mockAttempts").document(existing_id)
+                )
+                existing = (doc.to_dict() or {}) if doc.exists else {}
+                if doc.exists and _mock_resumable(
+                    existing, uid, request.difficulty, now
+                ):
+                    return existing_id, existing
+            transaction.set(attempt_ref, attempt)
+            transaction.set(claim_ref, {
+                "uid": uid,
+                "attemptId": attempt_id,
+                "difficulty": request.difficulty,
+                "claimedAtEpoch": now,
+            })
+            return attempt_id, attempt
+
+        final_id, final_attempt = _run_transaction(db, claim_work)
+        response = _mock_start_response(
+            final_id, final_attempt, resumed=final_id != attempt_id
+        )
+        if response is None:
+            raise HTTPException(
+                status_code=500,
+                detail="Could not start the mock test. Please try again later.",
+            )
+        return response
     except HTTPException:
         raise
     except Exception:
@@ -1834,6 +2032,10 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                     "status": "submitted",
                     "submittedAtEpoch": int(time.time()),
                     "result": result,
+                    # Terminal (DB-02): submitted attempt/result
+                    # history must never be TTL-deleted.
+                    "expiresAt": None,
+                    "cleanupExpiresAt": None,
                 },
                 merge=True,
             )
@@ -1847,6 +2049,7 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                     "correct": correct,
                     "total": total,
                     "coins": award,
+                    "createdAtEpoch": int(time.time()),
                 },
             )
             return result
@@ -1974,6 +2177,10 @@ def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_
         raise HTTPException(status_code=500, detail="Could not save memory. Please try again later.")
 
 
+LEADERBOARD_FILL_PAGE_SIZE = 500
+LEADERBOARD_FILL_SCAN_CAP = 5000
+
+
 @router.get("/leaderboard")
 def get_leaderboard(
     limit: int = Query(default=20, ge=1, le=100),
@@ -2003,7 +2210,21 @@ def get_leaderboard(
         rows = cache_get(cache_key) if ttl > 0 else None
         if rows is None:
             db = firestore.client()
-            users_ref = db.collection("users").order_by("jeeCoins", direction=firestore.Query.DESCENDING).limit(limit)
+            # Projection (DB-06): only board fields leave Firestore;
+            # ai_memory/assessmentHistory/etc. are never read here.
+            board_fields = [
+                "displayName", "name", "jeeCoins", "streak",
+                "battleWins",
+            ]
+            users_ref = (
+                db.collection("users")
+                .order_by(
+                    "jeeCoins",
+                    direction=firestore.Query.DESCENDING,
+                )
+                .select(board_fields)
+                .limit(limit)
+            )
             def _row(doc_id, data):
                 name = data.get("displayName", data.get("name", "Anonymous"))
                 if not isinstance(name, str) or not name.strip():
@@ -2026,18 +2247,52 @@ def get_leaderboard(
                 # Runtime flow 11: order_by("jeeCoins") silently
                 # excludes users whose doc has no jeeCoins field yet
                 # (fresh signup before first coin event). They belong
-                # on the board at 0. Bounded fill scan; session/sync
-                # also backfills the field so this shrinks over time.
+                # on the board at 0. Fill scan is doc-id ordered and
+                # cursor-paged (DB-07) -- the old unordered
+                # limit(500) window silently dropped such users
+                # once the collection grew past 500. Scan cap is
+                # explicit and logged; session/sync backfills
+                # jeeCoins so this scan shrinks over time.
                 seen = {row["docId"] for row in rows}
-                for doc in db.collection("users").limit(500).stream():
-                    if len(rows) >= limit:
+                scanned = 0
+                cursor = None
+                while (
+                    len(rows) < limit
+                    and scanned < LEADERBOARD_FILL_SCAN_CAP
+                ):
+                    page_query = (
+                        db.collection("users")
+                        .order_by("__name__")
+                        .select(board_fields)
+                        .limit(LEADERBOARD_FILL_PAGE_SIZE)
+                    )
+                    if cursor is not None:
+                        page_query = page_query.start_after(cursor)
+                    docs = list(page_query.stream())
+                    if not docs:
                         break
-                    if doc.id in seen:
-                        continue
-                    data = doc.to_dict() or {}
-                    if "jeeCoins" in data:
-                        continue  # ranked query already covered them
-                    rows.append(_row(doc.id, data))
+                    scanned += len(docs)
+                    cursor = docs[-1]
+                    for doc in docs:
+                        if len(rows) >= limit:
+                            break
+                        if doc.id in seen:
+                            continue
+                        data = doc.to_dict() or {}
+                        if "jeeCoins" in data:
+                            continue  # ranked query covered them
+                        rows.append(_row(doc.id, data))
+                    if len(docs) < LEADERBOARD_FILL_PAGE_SIZE:
+                        break
+                if (
+                    scanned >= LEADERBOARD_FILL_SCAN_CAP
+                    and len(rows) < limit
+                ):
+                    logger.warning(
+                        "leaderboard fill scan cap hit scanned=%d "
+                        "rows=%d limit=%d",
+                        scanned, len(rows), limit,
+                    )
                 rows.sort(key=lambda row: -row["coins"])
             if ttl > 0:
                 cache_set(cache_key, rows, ttl)

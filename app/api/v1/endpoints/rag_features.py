@@ -254,6 +254,13 @@ JSON Format (return EXACTLY this structure):
                 "topic": request.chapter,
                 "difficulty": "Medium",
             })
+        # Aggregate doc-size budget (DB-08): per-field caps do
+        # not bound the whole session doc under Firestore's
+        # 1 MiB limit; truncate stored explanations first.
+        if len(json.dumps(stored, ensure_ascii=False).encode()) > 700_000:
+            for q in stored:
+                if q.get("explanation"):
+                    q["explanation"] = q["explanation"][:500]
         firestore.client().collection("quizSessions").document(
             session_id
         ).set({
@@ -263,10 +270,13 @@ JSON Format (return EXACTLY this structure):
             "status": "in_progress",
             "createdAtEpoch": now,
             "expiresAtEpoch": expires_at,
-            # Timestamp twin for an optional Firestore TTL policy on
-            # quizSessions.expiresAt (owner deploy step; expiry is
-            # enforced on submit either way).
+            # Abandoned-doc cleanup only (DB-02): TTL on
+            # cleanupExpiresAt, never expiresAt; both nulled by
+            # quiz-submit on the terminal transition.
             "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc),
+            "cleanupExpiresAt": datetime.fromtimestamp(
+                expires_at, timezone.utc
+            ),
             "questions": stored,
         })
         return {

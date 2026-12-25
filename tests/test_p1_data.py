@@ -237,7 +237,11 @@ def test_record_progress_writes_user_progress_doc(client, db):
     assert type(doc["totalAttempts"]).__name__ == "Increment"
     assert type(doc["correctAttempts"]).__name__ == "Increment"
     assert "lastUpdated" in doc
-    assert db.store["userBookmarks"]["user1"] == {"q123": True}
+    # Canonical bookmark shape (DB-01): details object, not True.
+    bookmark = db.store["userBookmarks"]["user1"]["q123"]
+    assert bookmark["questionId"] == "q123"
+    assert bookmark["correctAnswer"] == "b"
+    assert isinstance(bookmark["bookmarkedAtEpoch"], int)
     # Repeat: already recorded, counters do not move again.
     resp = client.post(
         "/api/v1/questions/record-progress",

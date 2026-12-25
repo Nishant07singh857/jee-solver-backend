@@ -147,6 +147,30 @@ def put_notification_preferences(
         )
 
 
+
+def _unread_count(query) -> int:
+    """Exact unread count via aggregation, capped fallback.
+
+    Count aggregation avoids streaming up to UNREAD_COUNT_CAP
+    whole docs for a badge number (DB-06); the fallback (fake /
+    older SDK) keeps the explicit cap the UI renders as "99+".
+    """
+    count_method = getattr(query, "count", None)
+    if callable(count_method):
+        try:
+            result = count_method().get()
+            first = result[0]
+            if isinstance(first, (list, tuple)):
+                first = first[0]
+            return int(getattr(first, "value", first))
+        except Exception:
+            logger.exception("unread count aggregation failed")
+    return sum(
+        1 for _ in query.select(["read"])
+        .limit(UNREAD_COUNT_CAP).stream()
+    )
+
+
 @router.get("/notifications")
 def list_notifications(
     limit: int = Query(default=20, ge=1, le=MAX_LIST_LIMIT),
@@ -164,6 +188,12 @@ def list_notifications(
             db.collection("notifications")
             .where("uid", "==", uid)
             .order_by("createdAtEpoch", direction=firestore.Query.DESCENDING)
+            # Projection (DB-06): outbox internals (claim lease,
+            # idempotency key, expiry) never leave Firestore.
+            .select([
+                "type", "title", "body", "link", "read",
+                "createdAtEpoch", "deliveryStatus", "channels",
+            ])
         )
         if cursor is not None:
             query = query.where("createdAtEpoch", "<", cursor)
@@ -180,14 +210,12 @@ def list_notifications(
             and isinstance(items[-1].get("createdAtEpoch"), int)
             else None
         )
-        unread = (
+        unread_query = (
             db.collection("notifications")
             .where("uid", "==", uid)
             .where("read", "==", False)
-            .limit(UNREAD_COUNT_CAP)
-            .stream()
         )
-        unread_count = sum(1 for _ in unread)
+        unread_count = _unread_count(unread_query)
         return {
             "success": True,
             "notifications": items,
@@ -216,14 +244,22 @@ def mark_all_notifications_read(
             db.collection("notifications")
             .where("uid", "==", uid)
             .where("read", "==", False)
+            .order_by("__name__")
+            .select(["read"])
             .limit(100)
             .stream()
         )
         now = int(time.time())
+        # One WriteBatch (DB-17): 100 separate sets could half-
+        # apply; a batch is atomic within the 500-op limit.
+        batch = db.batch()
         for snap in snaps:
-            db.collection("notifications").document(snap.id).set(
-                {"read": True, "readAtEpoch": now}, merge=True
+            batch.set(
+                db.collection("notifications").document(snap.id),
+                {"read": True, "readAtEpoch": now},
+                merge=True,
             )
+        batch.commit()
         return {"success": True, "markedRead": len(snaps)}
     except HTTPException:
         raise

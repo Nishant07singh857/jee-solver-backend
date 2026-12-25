@@ -39,3 +39,13 @@ coverage.xml
 
 # NOTE: knowledge_base/*.pdf are deliberately NOT ignored — they are
 # tracked via Git LFS (.gitattributes). Do not add *.pdf here.
+
+# Default Firebase Console download name + other credential
+# filename shapes (leak audit F4): *serviceAccount*.json does NOT
+# match <project>-firebase-adminsdk-<random>.json.
+*firebase-adminsdk*.json
+*service-account*.json
+credentials*.json
+id_rsa*
+id_ed25519*
+*.ppk

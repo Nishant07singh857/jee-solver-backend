@@ -199,9 +199,20 @@ def admin_questions_review(
     require_admin(current_user)
     try:
         db = firestore.client()
+        # Doc-id order (DB-07): stable pages instead of an
+        # arbitrary window; generatedAtEpoch order would drop
+        # legacy pending rows missing that field. Projection:
+        # only reviewer fields (DB-06).
         docs = (
             db.collection("questions")
             .where("reviewStatus", "==", "pending_review")
+            .order_by("__name__")
+            .select([
+                "subject", "topic", "difficulty", "question",
+                "options", "answer_index", "correctAnswer", "hint",
+                "explanation", "source", "reviewStatus",
+                "generatedAtEpoch", "createdAt",
+            ])
             .limit(limit)
             .stream()
         )
@@ -229,17 +240,39 @@ def _review_question(question_id: str, decision: str, current_user: dict):
     require_admin(current_user)
     if not _QUESTION_ID_RE.match(question_id or ""):
         raise HTTPException(status_code=404, detail="Question not found.")
+    reviewed_at_epoch = int(time.time())
     try:
         db = firestore.client()
         ref = db.collection("questions").document(question_id)
-        doc = ref.get()
-        if not doc.exists:
-            raise HTTPException(
-                status_code=404, detail="Question not found."
+
+        @firestore.transactional
+        def work(transaction):
+            # Transactional read-check-set (DB-17): two admins
+            # deciding at once cannot leave status and audit
+            # fields from different decisions.
+            doc = transaction.get(ref)
+            if not doc.exists:
+                raise HTTPException(
+                    status_code=404, detail="Question not found."
+                )
+            data = doc.to_dict() or {}
+            previous = data.get("reviewStatus")
+            if previous == decision:
+                return previous, True, data
+            transaction.set(
+                ref,
+                {
+                    "reviewStatus": decision,
+                    "reviewedBy": current_user["uid"],
+                    "reviewedAt": firestore.SERVER_TIMESTAMP,
+                    "reviewedAtEpoch": reviewed_at_epoch,
+                },
+                merge=True,
             )
-        data = doc.to_dict() or {}
-        previous = data.get("reviewStatus")
-        if previous == decision:
+            return previous, False, data
+
+        previous, already, data = work(db.transaction())
+        if already:
             return {
                 "success": True,
                 "id": question_id,
@@ -251,16 +284,6 @@ def _review_question(question_id: str, decision: str, current_user: dict):
                     data.get("reviewedAtEpoch")
                 ),
             }
-        reviewed_at_epoch = int(time.time())
-        ref.set(
-            {
-                "reviewStatus": decision,
-                "reviewedBy": current_user["uid"],
-                "reviewedAt": firestore.SERVER_TIMESTAMP,
-                "reviewedAtEpoch": reviewed_at_epoch,
-            },
-            merge=True,
-        )
     except HTTPException:
         raise
     except Exception:
@@ -309,12 +332,25 @@ def admin_users(
     require_admin(current_user)
     try:
         db = firestore.client()
-        # Fetch one extra row to answer hasMore honestly. No order_by:
-        # user docs have no guaranteed sort field (createdAt is not
-        # written by every path), and order_by would silently drop
-        # docs missing it -- the leaderboard bug, not repeated here.
+        # Doc-id order + offset pagination (DB-07): user docs
+        # have no guaranteed sort field (createdAt is not written
+        # by every path, and order_by on it would silently drop
+        # docs), but __name__ always exists, so pages are stable
+        # instead of duplicating/skipping rows as users are added.
+        # Projection: only the projected admin fields (DB-06) --
+        # ai_memory/preferences/history never leave Firestore.
+        # One extra row answers hasMore honestly; offset is capped
+        # (MAX_USERS_OFFSET) because Firestore bills skipped docs.
         docs = list(
-            db.collection("users").limit(offset + limit + 1).stream()
+            db.collection("users")
+            .order_by("__name__")
+            .select([
+                "displayName", "name", "email", "jeeCoins",
+                "streak", "createdAt", "createdAtEpoch",
+            ])
+            .offset(offset)
+            .limit(limit + 1)
+            .stream()
         )
     except HTTPException:
         raise
@@ -324,7 +360,7 @@ def admin_users(
             status_code=503,
             detail="User list is unavailable right now. Please try again later.",
         ) from None
-    page = docs[offset:offset + limit]
+    page = docs[:limit]
     return {
         "success": True,
         "users": [
@@ -334,5 +370,5 @@ def admin_users(
         "count": len(page),
         "limit": limit,
         "offset": offset,
-        "hasMore": len(docs) > offset + limit,
+        "hasMore": len(docs) > limit,
     }

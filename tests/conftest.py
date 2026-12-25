@@ -80,16 +80,28 @@ class FakeDocRef:
         self._collection = collection
         self.id = doc_id
 
-    def get(self):
+    def get(self, field_paths=None):
         data = self._db.store.get(self._collection, {}).get(self.id)
+        if data is not None and field_paths:
+            data = {k: data[k] for k in field_paths if k in data}
         return FakeSnapshot(self.id, dict(data) if data is not None else None)
 
     def set(self, data, merge=False):
         col = self._db.store.setdefault(self._collection, {})
+        # firestore.DELETE_FIELD removes the key on a merge write
+        # (real Firestore semantics; the sentinel class name is the
+        # stable signal available without importing the SDK here).
+        deletes = [
+            k for k, v in data.items()
+            if str(v).startswith("Sentinel: Value used to delete")
+        ]
+        clean = {k: v for k, v in data.items() if k not in deletes}
         if merge and self.id in col:
-            col[self.id].update(data)
+            col[self.id].update(clean)
+            for key in deletes:
+                col[self.id].pop(key, None)
         else:
-            col[self.id] = dict(data)
+            col[self.id] = dict(clean)
 
     def update(self, data):
         col = self._db.store.setdefault(self._collection, {})
@@ -97,29 +109,46 @@ class FakeDocRef:
 
 
 class FakeQuery:
-    def __init__(self, db, collection, filters=None, order=None, limit_n=None):
+    def __init__(self, db, collection, filters=None, order=None,
+                 limit_n=None, select_fields=None, cursor_id=None,
+                 offset_n=0):
         self._db = db
         self._collection = collection
         self._filters = filters or []
         self._order = order
         self._limit_n = limit_n
+        self._select_fields = select_fields
+        self._cursor_id = cursor_id
+        self._offset_n = offset_n
+
+    def _clone(self, **changes):
+        state = {
+            "filters": self._filters, "order": self._order,
+            "limit_n": self._limit_n,
+            "select_fields": self._select_fields,
+            "cursor_id": self._cursor_id, "offset_n": self._offset_n,
+        }
+        state.update(changes)
+        return FakeQuery(self._db, self._collection, **state)
 
     def where(self, field, op, value):
-        return FakeQuery(
-            self._db, self._collection,
-            self._filters + [(field, op, value)], self._order, self._limit_n,
-        )
+        return self._clone(
+            filters=self._filters + [(field, op, value)])
 
     def order_by(self, field, direction=None):
-        return FakeQuery(
-            self._db, self._collection, self._filters,
-            (field, direction), self._limit_n,
-        )
+        return self._clone(order=(field, direction))
 
     def limit(self, n):
-        return FakeQuery(
-            self._db, self._collection, self._filters, self._order, n,
-        )
+        return self._clone(limit_n=n)
+
+    def offset(self, n):
+        return self._clone(offset_n=n)
+
+    def select(self, fields):
+        return self._clone(select_fields=list(fields))
+
+    def start_after(self, snapshot):
+        return self._clone(cursor_id=snapshot.id)
 
     def stream(self):
         docs = list(self._db.store.get(self._collection, {}).items())
@@ -138,11 +167,32 @@ class FakeQuery:
             field, direction = self._order
             # firestore.Query.DESCENDING == "DESCENDING"
             reverse = str(direction).upper().endswith("DESCENDING")
-            docs = [(i, d) for i, d in docs if field in d]
-            docs.sort(key=lambda item: item[1].get(field, 0), reverse=reverse)
+            if field == "__name__":
+                docs.sort(key=lambda item: item[0], reverse=reverse)
+            else:
+                docs = [(i, d) for i, d in docs if field in d]
+                docs.sort(
+                    key=lambda item: item[1].get(field, 0),
+                    reverse=reverse,
+                )
+        if self._cursor_id is not None:
+            ids = [i for i, _ in docs]
+            if self._cursor_id in ids:
+                docs = docs[ids.index(self._cursor_id) + 1:]
+            else:
+                docs = []
+        if self._offset_n:
+            docs = docs[self._offset_n:]
         if self._limit_n is not None:
             docs = docs[: self._limit_n]
-        return [FakeSnapshot(i, dict(d)) for i, d in docs]
+        out = []
+        for doc_id, data in docs:
+            if self._select_fields is not None:
+                data = {
+                    k: data[k] for k in self._select_fields if k in data
+                }
+            out.append(FakeSnapshot(doc_id, dict(data)))
+        return out
 
 
 class FakeCollection(FakeQuery):
@@ -160,12 +210,12 @@ class FakeBatch:
         self._db = db
         self._ops = []
 
-    def set(self, ref, data):
-        self._ops.append((ref, data))
+    def set(self, ref, data, merge=False):
+        self._ops.append((ref, data, merge))
 
     def commit(self):
-        for ref, data in self._ops:
-            ref.set(data)
+        for ref, data, merge in self._ops:
+            ref.set(data, merge=merge)
 
 
 class FakeTransaction:

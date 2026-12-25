@@ -210,6 +210,10 @@ def assessment_start(
             db.collection("assessmentAttempts")
             .where("uid", "==", uid)
             .where("status", "==", "in_progress")
+            .select([
+                "uid", "status", "questionIds", "optionOrders",
+                "createdAtEpoch", "expiresAtEpoch",
+            ])
             .limit(5)
             .stream()
         )
@@ -242,9 +246,12 @@ def assessment_start(
             order = list(range(len(question["options"])))
             rng.shuffle(order)
             attempt["optionOrders"][question["id"]] = order
+        # Abandoned-doc cleanup only (DB-02): TTL on
+        # cleanupExpiresAt; both nulled on submit.
         attempt["expiresAt"] = datetime.fromtimestamp(
             attempt["expiresAtEpoch"], timezone.utc
         )
+        attempt["cleanupExpiresAt"] = attempt["expiresAt"]
         # Transactional claim (M10): concurrent starts race on the
         # claim doc; the loser returns the winner's attempt instead
         # of minting a second active attempt.
@@ -485,7 +492,11 @@ def assessment_submit(
                 attempt_ref,
                 {"status": "submitted",
                  "submittedAtEpoch": submitted_at,
-                 "result": result},
+                 "result": result,
+                 # Terminal (DB-02): submitted attempt is
+                 # history, never TTL-deleted.
+                 "expiresAt": None,
+                 "cleanupExpiresAt": None},
                 merge=True,
             )
             transaction.set(

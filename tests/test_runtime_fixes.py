@@ -386,8 +386,15 @@ def test_firestore_indexes_quiz_results_and_friends():
                             ("completedAt", "DESCENDING"))) in declared
     assert ("mistakeBank", (("userId", "ASCENDING"),
                             ("mastered", "ASCENDING"))) in declared
+    # quizSessions (uid, status) was removed (DB-14): no query
+    # uses it (doc-id get only), so it was pure index cost.
     assert ("quizSessions", (("uid", "ASCENDING"),
-                             ("status", "ASCENDING"))) in declared
+                             ("status", "ASCENDING"))) not in declared
+    # questions (subject, reviewStatus, topic) IS used now: the
+    # pool query filters reviewStatus in-query (DB-03).
+    assert ("questions", (("subject", "ASCENDING"),
+                          ("reviewStatus", "ASCENDING"),
+                          ("topic", "ASCENDING"))) in declared
     rules = (BACKEND_ROOT / "firestore.rules").read_text()
     assert "match /quizSessions/" in rules
     assert "match /progressRecords/" in rules

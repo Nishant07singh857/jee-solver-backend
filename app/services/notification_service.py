@@ -56,7 +56,8 @@ DEFAULT_PREFERENCES = {
     "pushReminders": False,
     "weeklyReport": False,
 }
-# Records carry expiresAt for an optional Firestore TTL policy.
+# Records carry cleanupExpiresAt for an optional Firestore TTL
+# policy (genuine 180-day retention; expiresAt is the twin).
 NOTIFICATION_TTL_SECONDS = 180 * 24 * 3600
 
 # event_type -> category. Categories drive the channel policy above.
@@ -97,7 +98,10 @@ def normalize_preferences(raw) -> dict:
 
 
 def get_preferences(db, uid: str) -> dict:
-    doc = db.collection("users").document(uid).get()
+    # Field mask (DB-06): preferences only, not the whole user doc.
+    doc = db.collection("users").document(uid).get(
+        field_paths=["notificationPreferences"]
+    )
     data = (doc.to_dict() or {}) if doc.exists else {}
     return normalize_preferences(data.get("notificationPreferences"))
 
@@ -271,6 +275,7 @@ def create_notification(
         "readAtEpoch": None,
         "createdAtEpoch": int(time.time()),
         "expiresAt": datetime.now(timezone.utc) + timedelta(seconds=NOTIFICATION_TTL_SECONDS),
+        "cleanupExpiresAt": datetime.now(timezone.utc) + timedelta(seconds=NOTIFICATION_TTL_SECONDS),
         "idempotencyKey": idempotency_key,
         "channels": channels,
         "deliveryStatus": _delivery_status(channels),
@@ -393,22 +398,60 @@ def retry_pending_notifications(db, limit: int = 50) -> dict:
     return {"examined": len(candidates), "retried": retried}
 
 
-def create_study_reminders(db, limit: int = 200, now=None) -> dict:
+USER_SCAN_PAGE_SIZE = 500
+
+
+def _scan_users(db, limit=None):
+    """Yield user snapshots, doc-id ordered + cursor-paged (DB-07).
+
+    The old unordered ``limit(200)`` scan meant every user past
+    the first window silently never got reminders/weekly reports.
+    ``limit=None`` (the worker default) scans everyone in pages;
+    an explicit limit caps how many users are examined.
+    Projection: only the fields the creators check (DB-06);
+    create_notification re-reads preferences itself.
+    """
+    examined = 0
+    cursor = None
+    while limit is None or examined < limit:
+        page_size = USER_SCAN_PAGE_SIZE
+        if limit is not None:
+            page_size = min(page_size, limit - examined)
+        query = (
+            db.collection("users")
+            .order_by("__name__")
+            .select(["lastActiveDate", "notificationPreferences"])
+            .limit(page_size)
+        )
+        if cursor is not None:
+            query = query.start_after(cursor)
+        docs = list(query.stream())
+        if not docs:
+            return
+        cursor = docs[-1]
+        for doc in docs:
+            examined += 1
+            yield doc
+        if len(docs) < page_size:
+            return
+
+
+def create_study_reminders(db, limit=None, now=None) -> dict:
     """Daily study-reminder creator (features sweep: it did not exist).
 
-    Bounded scan of users; a reminder is created only for users who
-    opted in (email/push), were not active today (UTC date on
-    lastActiveDate), and have not already had today's reminder
-    (idempotency key per user per day). Run by the worker script on
-    a schedule the operator chooses -- this function alone sends
-    nothing without a provider (outbox stays honest).
+    Doc-id ordered, cursor-paged scan of ALL users by default
+    (DB-07; pass ``limit`` to cap examined users); a reminder is
+    created only for users who opted in (email/push), were not
+    active today (UTC date on lastActiveDate), and have not
+    already had today's reminder (idempotency key per user per
+    day). Run by the worker script on a schedule the operator
+    chooses -- this function alone sends nothing without a
+    provider (outbox stays honest).
     """
-    from datetime import datetime, timezone
-
     now_dt = now or datetime.now(timezone.utc)
     today = now_dt.date().isoformat()
     examined = created = 0
-    for snap in db.collection("users").limit(max(1, min(limit, 1000))).stream():
+    for snap in _scan_users(db, limit):
         examined += 1
         data = snap.to_dict() or {}
         if data.get("lastActiveDate") == today:
@@ -426,15 +469,16 @@ def create_study_reminders(db, limit: int = 200, now=None) -> dict:
     return {"examined": examined, "created": created}
 
 
-def create_weekly_reports(db, limit: int = 200, now=None) -> dict:
-    """Weekly-report creator; opt-in only, one per user per ISO week."""
-    from datetime import datetime, timezone
+def create_weekly_reports(db, limit=None, now=None) -> dict:
+    """Weekly-report creator; opt-in only, one per user per ISO week.
 
+    Same paged full scan as reminders (DB-07).
+    """
     now_dt = now or datetime.now(timezone.utc)
     iso = now_dt.isocalendar()
     week_key = f"{iso[0]}-W{iso[1]:02d}"
     examined = created = 0
-    for snap in db.collection("users").limit(max(1, min(limit, 1000))).stream():
+    for snap in _scan_users(db, limit):
         examined += 1
         result = create_notification(
             db, snap.id, "weekly_report",

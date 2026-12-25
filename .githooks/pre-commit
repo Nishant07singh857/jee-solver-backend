@@ -1,0 +1,15 @@
+#!/bin/sh
+# Secret-scan guard (leak audit F5): scan staged files with the
+# stdlib-only checker before they can be committed. Enable once
+# per clone:  git config core.hooksPath .githooks
+# The test suite runs the same scan over the whole tree, so CI
+# catches anything this hook misses (hook not enabled, --no-verify).
+set -eu
+
+staged=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$staged" ] && exit 0
+
+# Filenames with spaces are not expected in this repo; word
+# splitting is the portable way to pass the staged list.
+# shellcheck disable=SC2086
+exec python3 scripts/check_secrets.py $staged
