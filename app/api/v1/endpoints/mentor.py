@@ -8,7 +8,12 @@ from typing import Optional
 
 from app.core.ai_memory import memory_prompt_block
 from app.core.auth import require_same_uid
-from app.core.gemini_client import GeminiNotConfigured, generate_text
+from app.core.gemini_client import (
+    AI_NOT_CONFIGURED_DETAIL,
+    AI_UNAVAILABLE_DETAIL,
+    GeminiNotConfigured,
+    generate_text,
+)
 from app.core.rag import rag_context
 from app.core.rate_limit import enforce_llm_rate_limit
 
@@ -101,12 +106,11 @@ def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
     except HTTPException:
         raise
     except GeminiNotConfigured:
-        raise HTTPException(status_code=503, detail="Mentor service is not configured.")
+        raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
     except Exception:
         logger.exception("Mentor request failed")
         raise HTTPException(
-            status_code=502,
-            detail="Mentor is unavailable right now. Please try again.",
+            status_code=502, detail=AI_UNAVAILABLE_DETAIL
         ) from None
 
 @router.post("/ask")

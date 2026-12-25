@@ -19,6 +19,11 @@ from app.core.cache import cache_stats
 from app.core.env_validation import validate_environment
 from app.core.error_tracking import init_error_tracking
 from app.core.firebase_init import init_firebase
+from app.core.gemini_client import (
+    AI_NOT_CONFIGURED_DETAIL,
+    AI_UNAVAILABLE_DETAIL,
+    sanitize_provider_detail,
+)
 from app.core.rate_limit import (
     begin_charge_tracking,
     end_charge_tracking,
@@ -68,7 +73,8 @@ init_error_tracking()
 init_firebase()
 
 # Interactive docs/OpenAPI are disabled so that the only public routes
-# are `/`, `/api/v1/health` and `/api/v1/ready`; every API route
+# are `/`, `/api/v1/health`, `/api/v1/ready` (plus the
+# `/health` + `/ready` probe aliases); every API route
 # requires a verified
 # Firebase ID token (router-level dependency below, plus per-handler
 # dependencies where the uid or rate limiting is needed).
@@ -89,12 +95,17 @@ from app.api.v1.endpoints import questions, solutions, progress, ml, mentor, exa
 def get_allowed_origins() -> list:
     """CORS origins from ``ALLOWED_ORIGINS`` (comma-separated).
 
-    Defaults to the local frontend only. A wildcard entry is dropped
+    Defaults to the local frontend plus the live production frontend
+    (the Render deploy sets no CORS env, and the live site must work
+    out of the box). A wildcard entry is dropped
     (never honoured): credentialed CORS with ``*`` is unsafe, so
     production must list its real frontend origin(s) explicitly, e.g.
     ``ALLOWED_ORIGINS=https://app.example.com``.
     """
-    raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
+    raw = os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:3000,https://jee-solver-frontend.vercel.app",
+    )
     origins = []
     for origin in raw.split(","):
         origin = origin.strip().rstrip("/")
@@ -104,6 +115,10 @@ def get_allowed_origins() -> list:
             logger.warning(
                 "Ignoring '*' in ALLOWED_ORIGINS: list explicit origins instead"
             )
+            continue
+        if os.getenv("APP_ENV", "").strip().lower() == "production" and (
+            "://localhost" in origin or "://127.0.0.1" in origin
+        ):
             continue
         origins.append(origin)
     return origins
@@ -487,8 +502,11 @@ app.add_middleware(SecurityMiddleware)
 # Internal exception details (Firestore/Gemini/library errors) are logged
 # server-side only; clients always get a generic message. The
 # HTTPException handler also covers endpoints that still raise
-# ``HTTPException(detail=str(e))``: any 5xx detail is replaced, while
-# deliberate 4xx messages (401/403/400/413/429) pass through unchanged.
+# ``HTTPException(detail=str(e))``: any 5xx detail is replaced with a
+# generic message, EXCEPT the exact allowlisted safe details below
+# (deliberate, operator/student-meaningful states like "AI service
+# is not configured" -- exact-match only, so no provider/internal
+# text can ride through). Deliberate 4xx messages pass unchanged.
 #
 # One error envelope everywhere (L5), additive so existing clients
 # that read only ``detail`` keep working:
@@ -526,20 +544,42 @@ def _error_body(status_code: int, detail) -> dict:
 # Registered on Starlette's base class so routing-level errors
 # (unknown path 404, wrong method 405) get the same envelope as
 # handler-raised FastAPI HTTPExceptions (a subclass).
+_SAFE_5XX_DETAILS = frozenset({
+    AI_NOT_CONFIGURED_DETAIL,
+    AI_UNAVAILABLE_DETAIL,
+    "AI timed out, please try again",
+    "AI examiner is unavailable right now. Please try again later.",
+    "AI solver is unavailable right now. Please try again later.",
+    "Mentor is unavailable right now. Please try again.",
+    "Analytics data is temporarily unavailable. Please try again later.",
+    "Admin data is unavailable right now. Please try again later.",
+    "Review queue is unavailable right now. Please try again later.",
+    "User list is unavailable right now. Please try again later.",
+    "Could not save the review right now. Please try again later.",
+})
+
+
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(
     request: Request, exc: StarletteHTTPException
 ):
     if exc.status_code >= 500:
+        safe_detail = (
+            exc.detail if exc.detail in _SAFE_5XX_DETAILS else None
+        )
+        # Server log keeps the detail (sanitised -- a stray provider
+        # message must not land a key in logs either).
         logger.error(
             "HTTP %s on %s %s: %s",
-            exc.status_code, request.method, request.url.path, exc.detail,
+            exc.status_code, request.method, request.url.path,
+            sanitize_provider_detail(exc.detail),
         )
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_body(
                 exc.status_code,
-                "Internal server error. Please try again later.",
+                safe_detail
+                or "Internal server error. Please try again later.",
             ),
             headers=getattr(exc, "headers", None) or {},
         )
@@ -606,6 +646,7 @@ def root():
     return {"message": "Welcome to the JEE Solver API. The Question Bank is ready!"}
 
 @app.api_route("/api/v1/health", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
     # Liveness only: koi external call nahi, LB health check yahin.
     return {"status": "ok", "message": "API is running"}
@@ -674,6 +715,7 @@ def _ready_rate_limited(ip: str) -> bool:
 
 
 @app.api_route("/api/v1/ready", methods=["GET", "HEAD"])
+@app.api_route("/ready", methods=["GET", "HEAD"])
 def readiness_check(request: Request):
     """Readiness probe (P3 final integration).
 

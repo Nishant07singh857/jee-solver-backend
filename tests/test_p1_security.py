@@ -75,7 +75,16 @@ def test_allowed_origins_parsing_drops_wildcard(monkeypatch):
         "http://localhost:3000",
     ]
     monkeypatch.delenv("ALLOWED_ORIGINS")
-    assert main.get_allowed_origins() == ["http://localhost:3000"]
+    # Default: local dev + live production frontend (Render sets no
+    # CORS env, live site must work out of the box).
+    assert main.get_allowed_origins() == [
+        "http://localhost:3000",
+        "https://jee-solver-frontend.vercel.app",
+    ]
+    monkeypatch.setenv("APP_ENV", "production")
+    assert main.get_allowed_origins() == [
+        "https://jee-solver-frontend.vercel.app"
+    ]
 
 
 # ---------- Upload validation ----------
@@ -157,8 +166,8 @@ def test_users_error_does_not_leak_internal_detail(client):
 
 
 def test_other_endpoint_5xx_detail_sanitised_by_global_handler(client):
-    # mentor.py is not owned by this change; whatever 5xx detail it
-    # raises, main.py's handler must return only the generic message.
+    # Provider failure detail must never reach the client: only the
+    # allowlisted clean AI-unavailable message (sab-sahi round).
     from app.api.v1.endpoints import mentor
 
     with mock.patch.object(
@@ -169,7 +178,9 @@ def test_other_endpoint_5xx_detail_sanitised_by_global_handler(client):
         )
     assert resp.status_code >= 500
     assert SECRET_MARKER not in resp.text
-    assert "Internal server error" in resp.json()["detail"]
+    assert resp.json()["detail"] == (
+        "AI service is unavailable right now. "
+        "Please try again later.")
 
 
 def test_upload_ai_error_does_not_leak(client):

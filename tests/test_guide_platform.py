@@ -194,7 +194,7 @@ def test_every_protected_route_has_a_rate_limit_bucket():
     for route in main.app.routes:
         if not getattr(route, "methods", None):
             continue
-        if route.path in ("/", "/api/v1/health", "/api/v1/ready"):
+        if route.path in ("/", "/api/v1/health", "/api/v1/ready", "/health", "/ready"):
             continue
         if not buckets.intersection(calls(route.dependant)):
             unlimited.append(route.path)

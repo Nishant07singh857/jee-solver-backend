@@ -126,14 +126,14 @@ Admin credential has full database access.
 | `APP_ENV` | `production` on live | no | runtime env | `development`/`test` elsewhere; production tightens startup validation |
 | `LOG_LEVEL` | no (default `INFO`) | no | runtime env | `DEBUG` locally only; `INFO`/`WARNING` live |
 | `HEALTH_DEEP_CHECK` | no (default off) | no | runtime env | enable on live if the platform has a readiness probe (runbook §9) |
-| `LLM_RATE_LIMIT_MAX_REQUESTS` / `_WINDOW_SECONDS` / `_HEAVY_WEIGHT` | no (20 / 600 / 4) | no | runtime env | raise only in test; live values are the abuse/cost ceiling |
-| `WRITE_RATE_LIMIT_*` / `READ_RATE_LIMIT_*` | no (120/60s, 300/60s) | no | runtime env | same in both unless testing limits |
+| `LLM_RATE_LIMIT_MAX_REQUESTS` / `LLM_RATE_LIMIT_WINDOW_SECONDS` / `LLM_RATE_LIMIT_HEAVY_WEIGHT` | no (20 / 600 / 4) | no | runtime env | raise only in test; live values are the abuse/cost ceiling |
+| `WRITE_RATE_LIMIT_MAX_REQUESTS` / `WRITE_RATE_LIMIT_WINDOW_SECONDS` / `READ_RATE_LIMIT_MAX_REQUESTS` / `READ_RATE_LIMIT_WINDOW_SECONDS` | no (120/60s, 300/60s) | no | runtime env | same in both unless testing limits |
 | `MAX_IMAGE_UPLOAD_MB` / `MAX_IMAGE_UPLOAD_BYTES` / `MAX_IMAGE_PIXELS` | no (10 MB / — / 25 MP) | no | runtime env | same in both |
 | `MAX_REQUEST_BODY_BYTES` | no (12 MB; JSON capped 256 KB) | no | runtime env | same in both |
-| `GEMINI_TIMEOUT_SECONDS` | no (25) | no | runtime env | same in both |
+| `GEMINI_TIMEOUT_SECONDS` | no (25) | no | runtime env | exact name with `_SECONDS` -- `GEMINI_TIMEOUT` (without) is ignored by the code; same in both |
 | `FAISS_INDEX_PATH` | no (RAG off when unset) | no, but the index is trusted code-adjacent data (pickle) | runtime env + mounted index | only an index you built; never download one |
-| `EXPLANATION_RATE_LIMIT_*` | no (90/600s) | no | runtime env | same in both |
-| `UNAUTH_RATE_LIMIT_*`, `UNAUTH_TOKEN_REPLAY_LIMIT`, `TRUST_PROXY_HEADERS` | no (30/300s, 10, off) | no | runtime env | `TRUST_PROXY_HEADERS=true` only behind a trusted proxy (§5) |
+| `EXPLANATION_RATE_LIMIT_MAX_REQUESTS` / `EXPLANATION_RATE_LIMIT_WINDOW_SECONDS` | no (90/600s) | no | runtime env | same in both |
+| `UNAUTH_RATE_LIMIT_MAX_FAILURES`, `UNAUTH_RATE_LIMIT_WINDOW_SECONDS`, `UNAUTH_TOKEN_REPLAY_LIMIT`, `TRUST_PROXY_HEADERS` | no (30/300s, 10, off) | no | runtime env | `TRUST_PROXY_HEADERS=true` only behind a trusted proxy (§5) |
 | `BATTLE_DAILY_COIN_CAP` / `AI_MAX_OUTPUT_TOKENS` | no (300 / 2048) | no | runtime env | live values are the anti-farming/cost ceiling |
 | `LEADERBOARD_CACHE_TTL_SECONDS` | no (30) | no | runtime env | same in both |
 | `NOTIFICATION_EMAIL_PROVIDER` / `NOTIFICATION_PUSH_PROVIDER` | no (no adapter yet) | name only | runtime env | unset until a provider adapter lands |
@@ -142,6 +142,24 @@ Admin credential has full database access.
 | `READY_CACHE_SECONDS` | no (default 30) | no | runtime env | deep-ready result cache |
 | `ADMIN_ALLOWED_UIDS` / `METRICS_ALLOWED_UIDS` | no | no | runtime env | operator uids for `/api/v1/admin/*` + `/api/v1/metrics` (one shared gate; or grant the `admin` claim via `scripts/set_admin_claim.py`) |
 | `GEMINI_MODEL` / `EMBEDDING_MODEL_REVISION` | no | no | runtime env | model override / RAG embedding pin |
+| `PORT` | platform-injected | no | set by Render/Cloud Run, do not set manually there | local default 8000; Dockerfile start command binds `$PORT` |
+
+Where the AI keys come from (never invent or reuse a leaked one):
+
+- **Gemini:** Google AI Studio -> https://aistudio.google.com/apikey
+  -> "Create API key" (pick/create the Google Cloud project that
+  should own quota/billing). Copy the key once, straight into the
+  host env store as `GEMINI_API_KEY` (on Render: your service ->
+  **Environment** -> **Add Environment Variable** -> key
+  `GEMINI_API_KEY`, value = the new key -> **Save Changes**, which
+  redeploys). Do not paste it into the repo, chat, or frontend env.
+  A missing/invalid key is safe but visible: AI routes answer
+  `503 "AI service is not configured right now..."` and the raw
+  provider error stays in server logs only.
+- **Groq (optional quiz/chat provider):** https://console.groq.com/keys
+  -> create key -> same host env store as `GROQ_API_KEY`.
+- After changing either key, redeploy/restart and verify one AI
+  route (e.g. JARVIS mentor ask) plus `/api/v1/health`.
 
 Startup validates the environment and fails fast with variable
 **names** (never values) if something is wrong — a crash loop on
@@ -169,6 +187,41 @@ env, `$PORT` is honoured, it runs non-root and health-checks
 `/api/v1/health`) or `uvicorn main:app` on your platform. If you
 run uvicorn yourself, add `--no-server-header` (the Dockerfile
 already does) so no `server: uvicorn` banner is sent.
+
+**Render (current live host), exact settings:**
+
+- Service type: Web Service, runtime **Docker** (repo `Dockerfile`)
+  -- or Python runtime, build command `pip install -r requirements.txt`,
+  start command either
+  `uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1 --no-server-header`
+  or the existing gunicorn command (gunicorn is in requirements.txt;
+  it was missing once and every deploy died exit 127
+  `gunicorn: command not found` while the old commit kept serving).
+  One worker until `REDIS_URL` is set (§4).
+- Health check path: `/api/v1/health` (the `/health` alias works
+  too). Readiness: `/api/v1/ready` (alias `/ready`).
+- Environment (§3 table is the full list; minimum for live):
+  `APP_ENV=production`,
+  `FIREBASE_SERVICE_ACCOUNT_JSON` (secret, §1) -- or a Render secret
+  file named `serviceAccountKey.json` (mounted at
+  `/etc/secrets/serviceAccountKey.json`, code loads it from there),
+  `GEMINI_API_KEY` (secret, Google AI Studio -- §3),
+  `GROQ_API_KEY` (secret, optional),
+- `ALLOWED_ORIGINS` optional on Render: unset defaults to the live
+  frontend origin `https://jee-solver-frontend.vercel.app`
+  (+ localhost outside production). Set it only to change origins,
+  comma-separate, never `*`.
+  `ADMIN_ALLOWED_UIDS` and/or `METRICS_ALLOWED_UIDS` (operator
+  uids; or the `admin` claim via `scripts/set_admin_claim.py`),
+  `GEMINI_TIMEOUT_SECONDS=25` (exact name; optional),
+  `HEALTH_DEEP_CHECK=true` (optional, deep `/ready`).
+  Render injects `PORT` itself -- do not add it manually.
+- After deploy, verify: `GET /api/v1/health` 200,
+  `GET /api/v1/ready` 200, any protected route without a token
+  401 (e.g. `/api/v1/users/leaderboard`, `/api/v1/admin/overview`),
+  `/docs` + `/openapi.json` 404. If protected routes answer
+  without a token or admin routes 404, an old build is still live
+  -- redeploy the latest main and re-check.
 
 Firestore deploy steps that only the owner can do: deploy
 `firestore.rules` and `firestore.indexes.json`
@@ -199,11 +252,15 @@ TTL-deleted (code-side expiry still rejects them). Expiry is
 enforced in code either way; TTL is only storage hygiene, and
 deletion is not instant. Submitted/finished docs are retained
 until a deliberate product retention decision says otherwise.
-Index note: `firestore.indexes.json` no longer declares
-`quizSessions (uid, status)` (no query used it); after deploying
-indexes, delete that composite index manually in the console if
-it still exists -- removing it from the file does not always
-remove the live index. New declared indexes:
+Index note: `firestore.indexes.json` declares
+`quizSessions (uid, status, createdAtEpoch)` for the per-user
+active-session cap (DB-20; the cap is best-effort until this index
+is Enabled -- session creation never blocks on it). The older
+two-field `quizSessions (uid, status)` composite is NOT declared;
+after deploying indexes, delete that old composite manually in the
+console if it still exists (do not delete the new three-field one)
+-- removing an index from the file does not always remove the live
+index. New declared indexes:
 `userProgress (userId, kind)` and
 `mistakeBank (userId, mastered, nextReviewDate)`, plus
 single-field exemptions (`fieldOverrides`) for large embedded

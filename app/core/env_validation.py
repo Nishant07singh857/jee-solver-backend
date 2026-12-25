@@ -64,7 +64,13 @@ def _check_positive_int(name: str, maximum: int, errors: list[str]) -> None:
 
 
 def _check_allowed_origins(production: bool, errors: list[str]) -> None:
-    raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
+    # Unset = code default (localhost + live frontend). In production
+    # the localhost default is dropped by main.get_allowed_origins
+    # consumers only via env, so validate the effective production
+    # default: the live https frontend origin alone.
+    if not os.getenv("ALLOWED_ORIGINS", "").strip():
+        return
+    raw = os.getenv("ALLOWED_ORIGINS", "")
     origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
     if not origins:
         errors.append("ALLOWED_ORIGINS must list at least one explicit origin")

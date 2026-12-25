@@ -15,7 +15,14 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from app.core.gemini_client import (
+    AI_NOT_CONFIGURED_DETAIL,
+    AI_UNAVAILABLE_DETAIL,
+    is_invalid_key_error,
+    sanitize_provider_detail,
+)
 from app.services import mock_bank
+from app.services.quiz_session_cap import enforce_quiz_session_cap
 
 # .env is loaded once in main.py before routers are imported.
 
@@ -168,7 +175,7 @@ def _get_key() -> str:
     key = os.getenv("GEMINI_API_KEY")
     if not key:
         logger.error("GEMINI_API_KEY is not configured")
-        raise HTTPException(status_code=503, detail="AI service is not configured.")
+        raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
     return key
 
 def _get_db():
@@ -328,7 +335,17 @@ def _llm_call(prompt: str, timeout_sec: float = _LLM_DEADLINE_SECONDS,
             if remaining() <= 0:
                 logger.error("Groq failed after deadline (%s)", type(e).__name__)
                 raise timed_out() from None
-            logger.error("Groq failed (%s), falling back to Gemini", type(e).__name__)
+            # Raw provider detail -> server log only, sanitised
+            # (key value never logged, never sent to the client).
+            logger.error(
+                "Groq failed (%s): %s; falling back to Gemini",
+                type(e).__name__,
+                sanitize_provider_detail(
+                    getattr(getattr(e, "response", None), "text", "")
+                    or e,
+                    groq_key,
+                ),
+            )
             # Fallback to Gemini, with only the remaining budget.
             pass
         else:
@@ -357,8 +374,26 @@ def _llm_call(prompt: str, timeout_sec: float = _LLM_DEADLINE_SECONDS,
         logger.error("Gemini timeout")
         raise timed_out() from None
     except requests.exceptions.RequestException as e:
-        logger.error("Gemini connection error: %s", type(e).__name__)
-        raise HTTPException(status_code=502, detail="AI connection error. Please try again.") from None
+        # Invalid key (400 API_KEY_INVALID / 401 / 403) is an
+        # operator config problem -> honest 503 "not configured".
+        # Everything else (quota 429, provider 5xx, network) -> 502
+        # "unavailable". Raw provider text stays in this log line,
+        # sanitised; the client only ever sees the clean detail.
+        logger.error(
+            "Gemini provider error (%s): %s",
+            type(e).__name__,
+            sanitize_provider_detail(
+                getattr(getattr(e, "response", None), "text", "") or e,
+                os.getenv("GEMINI_API_KEY"),
+            ),
+        )
+        if is_invalid_key_error(e):
+            raise HTTPException(
+                status_code=503, detail=AI_NOT_CONFIGURED_DETAIL
+            ) from None
+        raise HTTPException(
+            status_code=502, detail=AI_UNAVAILABLE_DETAIL
+        ) from None
     except ValueError:
         # Provider returned a non-JSON body: upstream fault, 502.
         logger.error("Gemini returned a non-JSON response")
@@ -902,12 +937,19 @@ def _create_quiz_session(client, uid: str, subject: str, mode: str,
     now = int(time.time())
     expires_at = now + QUIZ_SESSION_TTL_SECONDS
     questions = _fit_questions_to_budget(questions)
+    # DB-20: bound abandoned in-progress sessions per user (oldest
+    # expires first; never blocks creation -- see the helper).
+    enforce_quiz_session_cap(client, uid, now=now)
     try:
         client.collection("quizSessions").document(session_id).set({
             "uid": uid,
             "subject": subject,
             "mode": mode,
             "status": "in_progress",
+            # DB-11 (partial, safe direction): new docs stamp their
+            # shape version; readers ignore it until a migration
+            # needs it. No rename/split without measurement.
+            "schemaVersion": 1,
             "createdAtEpoch": now,
             "expiresAtEpoch": expires_at,
             # Abandoned-doc cleanup ONLY (DB-02): TTL goes on

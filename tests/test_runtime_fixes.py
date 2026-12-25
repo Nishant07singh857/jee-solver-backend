@@ -460,7 +460,7 @@ def test_strict_types_and_extra_forbid(client, db):
 
 
 def test_head_on_public_probes(client):
-    for path in ("/", "/api/v1/health", "/api/v1/ready"):
+    for path in ("/", "/api/v1/health", "/api/v1/ready", "/health", "/ready"):
         resp = client.head(path)
         assert resp.status_code == 200, path
         assert resp.content == b""

@@ -5,6 +5,8 @@ Credential sources, in order:
    document supplied through the environment / hosting secret store.
 2. ``GOOGLE_APPLICATION_CREDENTIALS`` — path to a credential file that
    lives *outside* this repository.
+3. Hosting secret file ``/etc/secrets/serviceAccountKey.json``
+   (Render secret files mount there; outside the repo).
 
 A credential file inside the repository is never loaded. If no valid
 credential is available the process fails closed with a clear error that
@@ -96,6 +98,17 @@ def _load_credential() -> credentials.Certificate:
                 "The credential file referenced by "
                 "GOOGLE_APPLICATION_CREDENTIALS was rejected by the Firebase "
                 "Admin SDK. " + _SETUP_HINT
+            ) from None
+
+    # Render secret files mount at /etc/secrets/<name> (outside repo).
+    secret_file = Path("/etc/secrets/serviceAccountKey.json")
+    if secret_file.is_file():
+        try:
+            return credentials.Certificate(str(secret_file))
+        except Exception:
+            raise FirebaseConfigError(
+                "The hosting secret file serviceAccountKey.json was "
+                "rejected by the Firebase Admin SDK. " + _SETUP_HINT
             ) from None
 
     raise FirebaseConfigError(

@@ -3,7 +3,11 @@ import logging
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
-from app.core.gemini_client import GeminiNotConfigured, generate_text
+from app.core.gemini_client import (
+    AI_NOT_CONFIGURED_DETAIL,
+    GeminiNotConfigured,
+    generate_text,
+)
 from app.core.rate_limit import enforce_heavy_llm_rate_limit
 from app.core.upload_validation import read_validated_image
 
@@ -35,7 +39,7 @@ async def check_attempt(file: UploadFile = File(...), current_user: dict = Depen
     except HTTPException:
         raise
     except GeminiNotConfigured:
-        raise HTTPException(status_code=503, detail="AI service is unavailable.")
+        raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
     except Exception:
         # Upstream provider failure is a 502 (like mentor/ask), not a
         # 500. Detail is generic; main.py adds the clean envelope.
