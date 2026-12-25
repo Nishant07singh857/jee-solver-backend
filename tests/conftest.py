@@ -219,10 +219,17 @@ class FakeBatch:
 
 
 class FakeTransaction:
-    """Minimal stand-in for a Firestore transaction (single-threaded)."""
+    """Minimal stand-in for a Firestore transaction (single-threaded).
+
+    Real Firestore ``Transaction.get(ref)`` returns a *generator* that
+    yields one snapshot -- it does NOT return the snapshot itself.
+    Returning ``ref.get()`` here hid a live 500 (``'generator' object
+    has no attribute 'exists'``) behind green tests, so this fake now
+    mirrors the real SDK exactly.
+    """
 
     def get(self, ref):
-        return ref.get()
+        yield ref.get()
 
     def set(self, ref, data, merge=False):
         ref.set(data, merge=merge)

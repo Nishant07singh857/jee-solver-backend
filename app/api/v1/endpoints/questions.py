@@ -23,6 +23,7 @@ from app.core.gemini_client import (
 )
 from app.services import mock_bank
 from app.services.quiz_session_cap import enforce_quiz_session_cap
+from app.core.firestore_txn import txn_get
 
 # .env is loaded once in main.py before routers are imported.
 
@@ -1438,7 +1439,7 @@ def quiz_submit(req: QuizSubmitRequest, current_user: dict = Depends(enforce_wri
     session_ref = client.collection("quizSessions").document(req.sessionId)
 
     def work(transaction):
-        doc = transaction.get(session_ref)
+        doc = txn_get(transaction, session_ref)
         session = (doc.to_dict() or {}) if doc.exists else {}
         if not doc.exists or session.get("uid") != uid:
             raise HTTPException(
@@ -1696,7 +1697,7 @@ def offline_result(req: OfflineResultRequest, current_user: dict = Depends(enfor
     ref = client.collection("quizResults").document(doc_id)
 
     def work(transaction):
-        doc = transaction.get(ref)
+        doc = txn_get(transaction, ref)
         if doc.exists:
             stored = doc.to_dict() or {}
             if stored.get("userId") != uid:
@@ -1946,13 +1947,13 @@ def record_progress(req: ProgressRequest, current_user: dict = Depends(enforce_w
     bookmarks_ref = client.collection("userBookmarks").document(uid)
 
     def work(transaction):
-        marker = transaction.get(marker_ref)
+        marker = txn_get(transaction, marker_ref)
         # Read bookmarks before any write (transaction rule) when
         # this call also bookmarks: cap + doc-size budget checks
         # need the current doc (DB-01/DB-08).
         current_bookmarks = {}
         if req.isBookmarked:
-            bookmarks_doc = transaction.get(bookmarks_ref)
+            bookmarks_doc = txn_get(transaction, bookmarks_ref)
             current_bookmarks = (
                 (bookmarks_doc.to_dict() or {})
                 if bookmarks_doc.exists else {}
