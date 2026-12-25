@@ -3,7 +3,7 @@ import os
 import random
 import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -35,6 +35,7 @@ from app.services.battle_service import (
     QUESTION_SECONDS,
     WAITING_TTL_SECONDS,
     advance_due,
+    is_correct_index,
     pick_battle_questions,
     score_answer,
 )
@@ -66,13 +67,11 @@ MAX_STREAK = 36_500
 # mint unbounded coins. Battle coin awards are capped per user per UTC
 # day (env-tunable); wins still count, only the coin award truncates.
 def _daily_battle_award(user_data: dict, award: int, now: int):
-    import datetime as _dt
-    import os as _os
     try:
-        cap = max(0, int(_os.getenv("BATTLE_DAILY_COIN_CAP", "300")))
+        cap = max(0, int(os.getenv("BATTLE_DAILY_COIN_CAP", "300")))
     except (TypeError, ValueError):
         cap = 300
-    today = _dt.datetime.fromtimestamp(now, _dt.timezone.utc).strftime("%Y-%m-%d")
+    today = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
     earned_today = user_data.get("battleCoinsToday", 0) if user_data.get("battleCoinsDate") == today else 0
     try:
         earned_today = max(0, int(earned_today))
@@ -150,7 +149,11 @@ STORE_CATALOG = {
 # 0 coins (coinAwardEligible=false in the response).
 MOCK_BASE_COINS = 50
 MOCK_COINS_PER_CORRECT = 2
-MOCK_DURATION_SECONDS = 180 * 60  # the frontend's 180-minute timer
+# Duration is proportional to the real bank size (M13): 3 minutes
+# per question. 29 questions -> 87 minutes, not a 180-minute timer
+# for a 29-question paper. Computed at start from len(bank).
+MOCK_SECONDS_PER_QUESTION = 180
+MOCK_DURATION_SECONDS = 180 * 60  # legacy ceiling, see mock_start
 MOCK_SUBMIT_GRACE_SECONDS = 15 * 60
 MOCK_MARKS_CORRECT = 4
 MOCK_MARKS_INCORRECT = -1
@@ -160,7 +163,11 @@ def _unlocked_items(data: dict) -> list:
     unlocked = data.get("unlocked_items")
     if not isinstance(unlocked, list):
         return []
-    return [item for item in unlocked if isinstance(item, str)]
+    seen = []
+    for item in unlocked:
+        if isinstance(item, str) and item not in seen:
+            seen.append(item)
+    return seen
 
 
 def has_unlock(data: dict, item_id: str) -> bool:
@@ -253,16 +260,27 @@ class MockSubmit(_StrictModel):
 
 class UpdateMemory(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
-    topic: str = Field(..., min_length=1, max_length=200)
-    context: str = Field(default="", max_length=2000)
+    # VoiceMentor sends the whole spoken query as topic; a long
+    # query used to 422 and fail silently (features sweep). Accept
+    # up to 2000 chars and trim to a 200-char topic server-side.
+    topic: str = Field(..., min_length=1, max_length=2000)
+    context: str = Field(default="", max_length=4000)
 
     @field_validator("topic")
     @classmethod
     def _topic_not_blank(cls, value: str) -> str:
-        value = value.strip()
+        value = " ".join(value.split())
         if not value:
             raise ValueError("topic must not be blank")
+        if len(value) > 200:
+            cut = value[:200].rsplit(" ", 1)[0].strip()
+            value = cut or value[:200]
         return value
+
+    @field_validator("context")
+    @classmethod
+    def _context_trim(cls, value: str) -> str:
+        return value[:2000]
 
 
 def _run_transaction(db, work):
@@ -480,8 +498,13 @@ def update_coins(request: UpdateCoins, current_user: dict = Depends(enforce_writ
                     detail="Amount does not match the recorded battle result.",
                 )
 
+            # Same daily anti-farming cap as the battle-finish path:
+            # this legacy claim route must not be a cap bypass.
+            award, cap_updates = _daily_battle_award(
+                data, award, int(time.time())
+            )
             new_total = min(MAX_BALANCE, current + award)
-            updates = {**migration, "jeeCoins": new_total}
+            updates = {**migration, **cap_updates, "jeeCoins": new_total}
             if outcome == "battle_win":
                 # Server-side now: rules forbid client battleWins writes.
                 updates["battleWins"] = _bounded_int(data.get("battleWins", 0)) + 1
@@ -509,10 +532,16 @@ def update_coins(request: UpdateCoins, current_user: dict = Depends(enforce_writ
         if result.get("amountAwarded"):
             _invalidate_leaderboard()
         if result.get("reason") == "battle_win":
+            awarded = result.get("amountAwarded") or 0
             notify_safely(
                 db, uid, "battle_win", "You won the battle!",
-                "Congratulations -- your battle coins have been added "
-                "to your balance.",
+                (
+                    f"Congratulations -- {awarded} battle coins have "
+                    "been added to your balance."
+                    if awarded > 0
+                    else "Congratulations -- no coins were awarded "
+                    "(daily battle coin cap reached)."
+                ),
                 idempotency_key=f"battle:{request.battleId}",
                 link="/battle",
             )
@@ -558,14 +587,32 @@ class BattleAction(_StrictModel):
     uid: Optional[str] = Field(default=None, max_length=128)
 
 
+_BATTLE_PUBLIC_FIELDS = (
+    "serverScored", "status", "player1", "player2", "questions",
+    "currentQuestionIndex", "questionStartedAtEpoch",
+    "questionDeadlineEpoch", "bothAnsweredAtEpoch",
+    "revealedCorrectIndex", "winnerUid", "coinsAwarded",
+    "createdAtEpoch", "waitingExpiresAtEpoch", "finishedAtEpoch",
+    "finishReason",
+)
+
+
 def _battle_state(battle_id: str, battle: dict) -> dict:
-    """Client-safe battle view (the doc itself holds no answer key)."""
-    return {
+    """Client-safe battle view: explicit projection (sweep M11).
+
+    Spreading the stored doc let any extra/internal field (scratch
+    keys, future private fields) leak or override response metadata.
+    Only allowlisted public fields leave the server.
+    """
+    state = {
         "success": True,
         "battleId": battle_id,
         "serverNowEpoch": time.time(),
-        **battle,
     }
+    for field in _BATTLE_PUBLIC_FIELDS:
+        if field in battle:
+            state[field] = battle[field]
+    return state
 
 
 def _participant_key(battle: dict, uid: str) -> Optional[str]:
@@ -589,9 +636,8 @@ def _battle_display_name(db, current_user: dict, uid: str) -> str:
     name = current_user.get("name")
     if isinstance(name, str) and name.strip():
         return name.strip()[:100]
-    email = current_user.get("email")
-    if isinstance(email, str) and "@" in email:
-        return email.split("@")[0][:100]
+    # No email-prefix fallback (M11): that leaks part of the
+    # account email to the opponent.
     return "Player"
 
 
@@ -677,6 +723,27 @@ def _read_finish_scratch(transaction, db, battle_id, battle):
     battle["_txn"] = scratch
 
 
+def _apply_locked_points(battle: dict, private: dict, index: int) -> None:
+    """Apply locked-but-unapplied points to public scores.
+
+    Scores are only applied once both players answered (or the
+    deadline passes), so neither player can infer correctness from
+    a score delta before the reveal (sweep M11). Each private
+    answer carries ``applied`` so this is idempotent.
+    """
+    answers = private.get("answers") or {}
+    for key in ("player1", "player2"):
+        player = battle.get(key)
+        if not isinstance(player, dict):
+            continue
+        locked = (answers.get(player.get("uid")) or {}).get(str(index))
+        if isinstance(locked, dict) and not locked.get("applied"):
+            points = locked.get("points", 0)
+            if isinstance(points, (int, float)) and not isinstance(points, bool):
+                player["score"] = player.get("score", 0) + points
+            locked["applied"] = True
+
+
 def _advance_battle(db, battle_id: str, uid: str) -> dict:
     """Advance if due (deadline / both answered + reveal); else no-op.
 
@@ -717,6 +784,7 @@ def _advance_battle(db, battle_id: str, uid: str) -> dict:
                     "answeredAtEpoch": now,
                 }
                 player["answered"] = True
+        _apply_locked_points(battle, private, index)
         transaction.set(private_ref, private)
 
         if index >= len(battle["questions"]) - 1:
@@ -763,29 +831,138 @@ def _notify_battle_finished(db, battle_id, battle):
         if not isinstance(player, dict) or not player.get("uid"):
             continue
         player_uid = player["uid"]
+        coins = (battle.get("coinsAwarded") or {}).get(player_uid, 0)
+        coin_text = (
+            f"{coins} coins have been added to your balance."
+            if isinstance(coins, int) and coins > 0
+            else "No coins were awarded (daily battle coin cap reached)."
+        )
         if winner_uid is None:
             notify_safely(
                 db, player_uid, "battle_result", "Battle tied",
-                "Your 1v1 battle ended in a tie. Coins have been added.",
+                f"Your 1v1 battle ended in a tie. {coin_text}",
                 idempotency_key=f"battle:{battle_id}",
                 link="/battle", push=False,
             )
         elif player_uid == winner_uid:
             notify_safely(
                 db, player_uid, "battle_win", "You won the battle!",
-                "Congratulations -- your battle coins have been added "
-                "to your balance.",
+                f"Congratulations -- {coin_text}",
                 idempotency_key=f"battle:{battle_id}",
                 link="/battle",
             )
         else:
             notify_safely(
                 db, player_uid, "battle_result", "Battle finished",
-                "Your 1v1 battle has finished. Participation coins "
-                "have been added.",
+                f"Your 1v1 battle has finished. {coin_text}",
                 idempotency_key=f"battle:{battle_id}",
                 link="/battle", push=False,
             )
+
+
+def _cancel_waiting_room(db, battle_id: str) -> None:
+    ref = db.collection("battles").document(battle_id)
+
+    def cancel(transaction):
+        doc = transaction.get(ref)
+        data = (doc.to_dict() or {}) if doc.exists else {}
+        if data.get("status") == "waiting":
+            data["status"] = "cancelled"
+            transaction.set(ref, data)
+
+    _run_transaction(db, cancel)
+
+
+def _claim_active_battle(db, uid: str, battle_id: str):
+    """Deterministic per-user matchmaking claim (sweep H5).
+
+    Returns the battle_id that owns the user's active slot. Two
+    concurrent matchmake calls for the same user race on this one
+    document: the loser cancels its just-created room and returns
+    the winner's battle instead of opening a second room. A claim
+    pointing at a finished/cancelled/expired battle is replaced.
+    """
+    claim_ref = db.collection("matchmakingClaims").document(uid)
+
+    def work(transaction):
+        claim_doc = transaction.get(claim_ref)
+        claim = (claim_doc.to_dict() or {}) if claim_doc.exists else {}
+        existing_id = claim.get("battleId")
+        if existing_id and existing_id != battle_id:
+            battle_doc = transaction.get(
+                db.collection("battles").document(existing_id)
+            )
+            battle = (battle_doc.to_dict() or {}) if battle_doc.exists else {}
+            status = battle.get("status")
+            created = battle.get("createdAtEpoch") or 0
+            fresh_waiting = (
+                status == "waiting"
+                and time.time() - created < WAITING_TTL_SECONDS
+            )
+            if status == "playing" or fresh_waiting:
+                return existing_id
+        transaction.set(claim_ref, {
+            "uid": uid,
+            "battleId": battle_id,
+            "claimedAtEpoch": int(time.time()),
+        })
+        return battle_id
+
+    return _run_transaction(db, work)
+
+
+def _own_active_battle(db, uid: str, now: float):
+    """(battle_id, battle) if the user is already waiting/playing.
+
+    Indexed by player1Uid/player2Uid (declared composite indexes)
+    instead of scanning the oldest 100 playing battles, where the
+    caller's own battle could fall outside the window (H5). Legacy
+    battles without the uid fields fall back to the bounded scan.
+    """
+    for field in ("player1Uid", "player2Uid"):
+        for snap in (
+            db.collection("battles")
+            .where(field, "==", uid)
+            .where("status", "==", "playing")
+            .limit(5)
+            .stream()
+        ):
+            battle = snap.to_dict() or {}
+            if advance_due(battle, now):
+                battle = _advance_battle(db, snap.id, uid)
+            if battle.get("status") == "playing":
+                return snap.id, battle
+    for snap in (
+        db.collection("battles")
+        .where("player1Uid", "==", uid)
+        .where("status", "==", "waiting")
+        .limit(5)
+        .stream()
+    ):
+        battle = snap.to_dict() or {}
+        created = battle.get("createdAtEpoch") or 0
+        if now - created < WAITING_TTL_SECONDS:
+            return snap.id, battle
+        _cancel_waiting_room(db, snap.id)
+    # Legacy fallback: battles created before player*Uid existed.
+    for snap in (
+        db.collection("battles")
+        .where("status", "==", "playing")
+        .order_by("createdAtEpoch")
+        .limit(100)
+        .stream()
+    ):
+        battle = snap.to_dict() or {}
+        if "player1Uid" in battle:
+            continue
+        if _participant_key(battle, uid) is None:
+            continue
+        if advance_due(battle, now):
+            battle = _advance_battle(db, snap.id, uid)
+        if battle.get("status") == "playing":
+            return snap.id, battle
+        break
+    return None
 
 
 @router.post("/battle/matchmake")
@@ -795,18 +972,11 @@ def battle_matchmake(
 ):
     """Join the oldest fresh waiting room, or open one. No bot/rating.
 
-    Re-calling while your own room is still waiting returns that room
-    (refresh-safe); an expired own room is cancelled and re-queued.
-    Joining is a transaction re-check, so two players racing for the
-    same room cannot both become player2.
-
-    Runtime flow 5 (battle refresh orphan): if the caller is already
-    in a *playing* battle, that battle is returned instead of
-    queueing a second room -- the frontend auto-matchmakes on page
-    mount, so a mid-battle refresh used to orphan the live battle
-    (opponent finished alone) and strand the refreshed user in a
-    new queue. A due battle is advanced first; if that finishes it,
-    matchmaking proceeds normally.
+    Refresh-safe: already waiting/playing returns that battle
+    (indexed lookup + per-user claim, so concurrent calls cannot
+    open multiple rooms). Stale waiting rooms encountered during
+    the bounded scan are expired on the spot and the scan repeats,
+    so 50 abandoned rooms cannot clog/starve matchmaking (H5).
     """
     request = request or BattleMatchmake()
     uid = require_same_uid(current_user, request.uid)
@@ -814,86 +984,74 @@ def battle_matchmake(
         db = firestore.client()
         now = time.time()
         name = _battle_display_name(db, current_user, uid)
-        # Already playing? Return that battle (refresh-safe). Bounded
-        # scan reusing the (status, createdAtEpoch) composite index;
-        # playing battles are short-lived (5 timed questions).
-        for snap in (
-            db.collection("battles")
-            .where("status", "==", "playing")
-            .order_by("createdAtEpoch")
-            .limit(100)
-            .stream()
-        ):
-            battle = snap.to_dict() or {}
-            if _participant_key(battle, uid) is None:
-                continue
-            if advance_due(battle, now):
-                battle = _advance_battle(db, snap.id, uid)
-            if battle.get("status") == "playing":
-                return _battle_state(snap.id, battle)
-            break  # finished by the advance: fall through to queue
-        # Bounded (L21): oldest waiting rooms first, capped scan --
-        # an unbounded stream over every waiting battle would grow
-        # with abuse/abandoned rooms. Needs the composite index
-        # (status ASC, createdAtEpoch ASC) in firestore.indexes.json.
-        # Rooms without createdAtEpoch (pre-server-scoring legacy)
-        # are excluded by order_by; they are long expired anyway.
-        waiting = [
-            (snap.id, snap.to_dict() or {})
-            for snap in db.collection("battles")
-            .where("status", "==", "waiting")
-            .order_by("createdAtEpoch")
-            .limit(50)
-            .stream()
-        ]
+        own = _own_active_battle(db, uid, now)
+        if own is not None:
+            return _battle_state(own[0], own[1])
 
-        for battle_id, battle in waiting:
-            created = battle.get("createdAtEpoch") or 0
-            fresh = now - created < WAITING_TTL_SECONDS
-            creator = (battle.get("player1") or {}).get("uid")
-            if creator == uid:
-                if fresh:
+        # Bounded scan, oldest first; expire stale rooms and rescan
+        # (each pass removes the stale head of the queue).
+        for _pass in range(5):
+            waiting = [
+                (snap.id, snap.to_dict() or {})
+                for snap in db.collection("battles")
+                .where("status", "==", "waiting")
+                .order_by("createdAtEpoch")
+                .limit(50)
+                .stream()
+            ]
+            expired_any = False
+            for battle_id, battle in waiting:
+                created = battle.get("createdAtEpoch") or 0
+                fresh = now - created < WAITING_TTL_SECONDS
+                creator = (battle.get("player1") or {}).get("uid")
+                if not fresh:
+                    _cancel_waiting_room(db, battle_id)
+                    expired_any = True
+                    continue
+                if creator == uid:
                     return _battle_state(battle_id, battle)
-                # Expired own room: cancel it, then fall through and
-                # open a fresh one below.
-                def cancel(transaction, ref=db.collection("battles").document(battle_id)):
+                if battle.get("player2") is not None:
+                    continue
+
+                def join(transaction, ref=db.collection("battles").document(battle_id)):
                     doc = transaction.get(ref)
-                    data = (doc.to_dict() or {}) if doc.exists else {}
-                    if data.get("status") == "waiting":
-                        data["status"] = "cancelled"
-                        transaction.set(ref, data)
+                    if not doc.exists:
+                        return None
+                    data = doc.to_dict() or {}
+                    if (
+                        data.get("status") != "waiting"
+                        or data.get("player2") is not None
+                        or (data.get("player1") or {}).get("uid") == uid
+                        or time.time() - (data.get("createdAtEpoch") or 0)
+                        >= WAITING_TTL_SECONDS
+                    ):
+                        return None
+                    started = time.time()
+                    data["player2"] = {
+                        "uid": uid, "name": name, "score": 0,
+                        "answered": False,
+                    }
+                    data["player2Uid"] = uid
+                    data["status"] = "playing"
+                    data["questionStartedAtEpoch"] = started
+                    data["questionDeadlineEpoch"] = started + QUESTION_SECONDS
+                    transaction.set(ref, data)
+                    return data
 
-                _run_transaction(db, cancel)
-                continue
-            if not fresh or battle.get("player2") is not None:
-                continue
-
-            def join(transaction, ref=db.collection("battles").document(battle_id)):
-                doc = transaction.get(ref)
-                if not doc.exists:
-                    return None
-                data = doc.to_dict() or {}
-                if (
-                    data.get("status") != "waiting"
-                    or data.get("player2") is not None
-                    or (data.get("player1") or {}).get("uid") == uid
-                    or time.time() - (data.get("createdAtEpoch") or 0)
-                    >= WAITING_TTL_SECONDS
-                ):
-                    return None
-                started = time.time()
-                data["player2"] = {
-                    "uid": uid, "name": name, "score": 0, "answered": False,
-                }
-                data["status"] = "playing"
-                data["questionStartedAtEpoch"] = started
-                data["questionDeadlineEpoch"] = started + QUESTION_SECONDS
-                transaction.set(ref, data)
-                return data
-
-            joined = _run_transaction(db, join)
-            if joined is not None:
-                return _battle_state(battle_id, joined)
+                joined = _run_transaction(db, join)
+                if joined is not None:
+                    owner = _claim_active_battle(db, uid, battle_id)
+                    if owner != battle_id:
+                        # Lost a same-user race: the other call's
+                        # battle owns the slot; this joined battle
+                        # still proceeds for the opponent, we return
+                        # our claimed battle.
+                        doc = db.collection("battles").document(owner).get()
+                        if doc.exists:
+                            return _battle_state(owner, doc.to_dict() or {})
+                    return _battle_state(battle_id, joined)
+            if not expired_any:
+                break
 
         public_questions, private_questions = pick_battle_questions(load_bank())
         battle_id = uuid.uuid4().hex
@@ -901,7 +1059,9 @@ def battle_matchmake(
             "serverScored": True,
             "status": "waiting",
             "player1": {"uid": uid, "name": name, "score": 0, "answered": False},
+            "player1Uid": uid,
             "player2": None,
+            "player2Uid": None,
             "questions": public_questions,
             "currentQuestionIndex": 0,
             "questionStartedAtEpoch": None,
@@ -912,6 +1072,10 @@ def battle_matchmake(
             "coinsAwarded": None,
             "createdAtEpoch": now,
             "waitingExpiresAtEpoch": now + WAITING_TTL_SECONDS,
+            # TTL twin for an optional Firestore TTL policy.
+            "expiresAt": datetime.fromtimestamp(
+                now + 24 * 3600, timezone.utc
+            ),
         }
         # Private record first: a public battle must never exist
         # without its server-side answer key.
@@ -919,6 +1083,13 @@ def battle_matchmake(
             {"questions": private_questions, "answers": {}}
         )
         db.collection("battles").document(battle_id).set(battle)
+        owner = _claim_active_battle(db, uid, battle_id)
+        if owner != battle_id:
+            # Concurrent matchmake won the slot: cancel our room.
+            _cancel_waiting_room(db, battle_id)
+            doc = db.collection("battles").document(owner).get()
+            if doc.exists:
+                return _battle_state(owner, doc.to_dict() or {})
         return _battle_state(battle_id, battle)
     except HTTPException:
         raise
@@ -940,10 +1111,8 @@ def battle_state(battle_id: str, current_user: dict = Depends(enforce_read_rate_
             raise HTTPException(status_code=404, detail="Battle not found.")
         battle = doc.to_dict() or {}
         if _participant_key(battle, uid) is None:
-            raise HTTPException(
-                status_code=403,
-                detail="Forbidden: you are not a participant in this battle.",
-            )
+            # Same 404 as a missing battle: no existence probing.
+            raise HTTPException(status_code=404, detail="Battle not found.")
         if advance_due(battle, time.time()):
             battle = _advance_battle(db, battle_id, uid)
         return _battle_state(battle_id, battle)
@@ -1033,7 +1202,7 @@ def battle_answer(
                 return {
                     "success": True,
                     "alreadyAnswered": True,
-                    "points": locked.get("points", 0),
+                    "points": locked.get("points", 0) if both else None,
                     "bothAnswered": both,
                     "correctIndex": battle.get("revealedCorrectIndex") if both else None,
                     "battle": _battle_state(battle_id, battle),
@@ -1050,8 +1219,11 @@ def battle_answer(
                 question["options"]
             ):
                 raise HTTPException(status_code=400, detail="Invalid option.")
-            correct_index = private["questions"][request.questionIndex]["correctIndex"]
-            is_correct = request.selectedIndex == correct_index
+            private_question = private["questions"][request.questionIndex]
+            correct_index = private_question["correctIndex"]
+            is_correct = is_correct_index(
+                private_question, request.selectedIndex
+            )
             points = (
                 0
                 if request.selectedIndex is None
@@ -1064,8 +1236,8 @@ def battle_answer(
                 "points": points,
                 "timedOut": False,
                 "answeredAtEpoch": now,
+                "applied": False,
             }
-            battle[key]["score"] = battle[key].get("score", 0) + points
             battle[key]["answered"] = True
             both = bool(
                 battle["player1"].get("answered")
@@ -1074,13 +1246,21 @@ def battle_answer(
             if both:
                 battle["bothAnsweredAtEpoch"] = now
                 battle["revealedCorrectIndex"] = correct_index
+                _apply_locked_points(
+                    battle, private, request.questionIndex
+                )
             transaction.set(private_ref, private)
             transaction.set(battle_ref, battle)
             return {
                 "success": True,
                 "alreadyAnswered": False,
-                "points": points,
-                "isCorrect": is_correct if request.selectedIndex is not None else None,
+                # Hidden until both answered / reveal (M11).
+                "points": points if both else None,
+                "isCorrect": (
+                    is_correct
+                    if both and request.selectedIndex is not None
+                    else None
+                ),
                 "bothAnswered": both,
                 "correctIndex": correct_index if both else None,
                 "battle": _battle_state(battle_id, battle),
@@ -1178,8 +1358,8 @@ def store_catalog(current_user: dict = Depends(enforce_read_rate_limit)):
 
     The frontend must not hardcode prices/availability: ``status`` is
     "available" or "coming_soon", ``unlocked`` is the server record.
-    Also a migration trigger (legacy coins merge here too), so the
-    balance shown is the spendable one.
+    Balance shown includes any pending legacy merge; the GET
+    itself writes nothing.
     """
     uid = current_user["uid"]
     try:
@@ -1189,9 +1369,10 @@ def store_catalog(current_user: dict = Depends(enforce_read_rate_limit)):
         def work(transaction):
             user_doc = transaction.get(user_ref)
             data = (user_doc.to_dict() or {}) if user_doc.exists else {}
-            balance, migration = _migration_updates(data)
-            if migration and user_doc.exists:
-                transaction.set(user_ref, migration, merge=True)
+            # GET must not write (M12): balance shown includes any
+            # pending legacy merge, but persisting it waits for the
+            # next write path (session/sync, purchase, ...).
+            balance, _migration = _migration_updates(data)
             unlocked = _unlocked_items(data)
             return {
                 "success": True,
@@ -1238,9 +1419,19 @@ def store_purchase(request: StorePurchase, current_user: dict = Depends(enforce_
         db = firestore.client()
         user_ref = db.collection("users").document(uid)
 
+        ledger_ref = db.collection("storePurchases").document(
+            f"{uid}_{request.item_id}"
+        )
+
         def work(transaction):
             user_doc = transaction.get(user_ref)
-            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            if not user_doc.exists:
+                # No partial profile creation via purchase (M12).
+                raise HTTPException(
+                    status_code=409,
+                    detail="Profile not found. Please sign in again.",
+                )
+            data = user_doc.to_dict() or {}
             current, migration = _migration_updates(data)
             unlocked = _unlocked_items(data)
             if request.item_id in unlocked:
@@ -1272,6 +1463,15 @@ def store_purchase(request: StorePurchase, current_user: dict = Depends(enforce_
                  "unlocked_items": new_unlocked},
                 merge=True,
             )
+            # Durable purchase ledger/receipt (M12), same transaction.
+            transaction.set(ledger_ref, {
+                "uid": uid,
+                "itemId": request.item_id,
+                "price": price,
+                "balanceBefore": current,
+                "balanceAfter": new_total,
+                "purchasedAtEpoch": int(time.time()),
+            })
             return {
                 "success": True,
                 "alreadyUnlocked": False,
@@ -1316,7 +1516,12 @@ def select_avatar(request: AvatarSelect, current_user: dict = Depends(enforce_wr
 
         def work(transaction):
             user_doc = transaction.get(user_ref)
-            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            if not user_doc.exists:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Profile not found. Please sign in again.",
+                )
+            data = user_doc.to_dict() or {}
             if avatar_id is not None and not has_unlock(data, avatar_id):
                 raise HTTPException(
                     status_code=403,
@@ -1384,12 +1589,53 @@ def mock_start(
                     detail="The Advanced mock test is locked. Unlock it in the store first.",
                 )
 
+        # Resume an unexpired in-progress attempt instead of minting
+        # a new one on every retry/refresh (M10 idempotent start).
+        now_check = int(time.time())
+        for snap in (
+            db.collection("mockAttempts")
+            .where("uid", "==", uid)
+            .where("status", "==", "in_progress")
+            .limit(5)
+            .stream()
+        ):
+            attempt = snap.to_dict() or {}
+            try:
+                exp = int(attempt.get("expiresAtEpoch", 0))
+            except (TypeError, ValueError):
+                continue
+            if exp > now_check and attempt.get("difficulty", "standard") == request.difficulty:
+                bank_by = bank_by_id()
+                resumed_questions = []
+                for qid in attempt.get("questionIds") or []:
+                    question = bank_by.get(qid)
+                    if question is None:
+                        continue
+                    order = (attempt.get("optionOrders") or {}).get(qid) or list(range(len(question["options"])))
+                    resumed_questions.append(public_question(
+                        question,
+                        [question["options"][i] for i in order],
+                    ))
+                if resumed_questions:
+                    return {
+                        "success": True,
+                        "attemptId": snap.id,
+                        "difficulty": request.difficulty,
+                        "total": len(resumed_questions),
+                        "maxScore": len(resumed_questions) * MOCK_MARKS_CORRECT,
+                        "durationSeconds": attempt.get("durationSeconds") or len(resumed_questions) * MOCK_SECONDS_PER_QUESTION,
+                        "startedAtEpoch": attempt.get("createdAtEpoch"),
+                        "expiresAtEpoch": exp,
+                        "resumed": True,
+                        "questions": resumed_questions,
+                    }
         bank = list(load_bank())
         rng = random.SystemRandom()
         rng.shuffle(bank)
         attempt_id = uuid.uuid4().hex
         now = int(time.time())
-        expires_at = now + MOCK_DURATION_SECONDS + MOCK_SUBMIT_GRACE_SECONDS
+        duration_seconds = len(bank) * MOCK_SECONDS_PER_QUESTION
+        expires_at = now + duration_seconds + MOCK_SUBMIT_GRACE_SECONDS
         question_ids = []
         option_orders = {}
         questions = []
@@ -1412,6 +1658,8 @@ def mock_start(
             "optionOrders": option_orders,
             "createdAtEpoch": now,
             "expiresAtEpoch": expires_at,
+            "durationSeconds": duration_seconds,
+            "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc),
         })
         return {
             "success": True,
@@ -1419,7 +1667,7 @@ def mock_start(
             "difficulty": request.difficulty,
             "total": len(questions),
             "maxScore": len(questions) * MOCK_MARKS_CORRECT,
-            "durationSeconds": MOCK_DURATION_SECONDS,
+            "durationSeconds": duration_seconds,
             "startedAtEpoch": now,
             "expiresAtEpoch": expires_at,
             "questions": questions,
@@ -1483,7 +1731,11 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                 stored["coinsAwarded"] = 0
                 stored["newBalance"] = current
                 return stored
-            if int(time.time()) > int(attempt.get("expiresAtEpoch", 0)):
+            try:
+                attempt_expires = int(attempt.get("expiresAtEpoch", 0))
+            except (TypeError, ValueError):
+                attempt_expires = 0
+            if int(time.time()) > attempt_expires:
                 raise HTTPException(
                     status_code=410,
                     detail="This mock attempt has expired. Start a new attempt.",
@@ -1544,7 +1796,13 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                 correct * MOCK_MARKS_CORRECT
                 + incorrect * MOCK_MARKS_INCORRECT
             )
-            eligible = data.get("lastMockCoinAwardDate") != today_utc
+            attempted = correct + incorrect
+            # Empty submit earns nothing and does not consume the
+            # daily award (M13 alt-account/base-coin farming).
+            eligible = (
+                attempted > 0
+                and data.get("lastMockCoinAwardDate") != today_utc
+            )
             award = (
                 MOCK_BASE_COINS + MOCK_COINS_PER_CORRECT * correct
                 if eligible else 0
@@ -1671,7 +1929,11 @@ def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_
                     )
                 )
                 new_memory = sanitize_memory_output(merged)
-            except GeminiNotConfigured:
+            except Exception:
+                # Any Gemini failure (not only not-configured) falls
+                # back to the deterministic merge -- save-memory must
+                # not 500 because the merge model hiccuped (M19).
+                logger.exception("memory merge failed; using fallback")
                 new_memory = ""
             if not new_memory:
                 # Model output was empty/unsafe: deterministic merge.

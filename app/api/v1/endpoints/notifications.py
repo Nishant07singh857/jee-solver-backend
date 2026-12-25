@@ -150,24 +150,36 @@ def put_notification_preferences(
 @router.get("/notifications")
 def list_notifications(
     limit: int = Query(default=20, ge=1, le=MAX_LIST_LIMIT),
+    cursor: Optional[int] = Query(default=None, ge=0),
     current_user: dict = Depends(enforce_read_rate_limit),
 ):
     uid = current_user["uid"]
     try:
         db = firestore.client()
-        # Needs a Firestore composite index (uid ASC, createdAtEpoch
-        # DESC) in production -- see report flag.
-        snaps = (
+        # Composite index (uid ASC, createdAtEpoch DESC) declared in
+        # firestore.indexes.json. Cursor pagination (M15): pass the
+        # previous page's nextCursor (a createdAtEpoch) to get older
+        # items; one extra row detects whether another page exists.
+        query = (
             db.collection("notifications")
             .where("uid", "==", uid)
             .order_by("createdAtEpoch", direction=firestore.Query.DESCENDING)
-            .limit(limit)
-            .stream()
         )
+        if cursor is not None:
+            query = query.where("createdAtEpoch", "<", cursor)
+        snaps = list(query.limit(limit + 1).stream())
+        has_more = len(snaps) > limit
+        snaps = snaps[:limit]
         items = [
             _public_notification(snap.id, snap.to_dict() or {})
             for snap in snaps
         ]
+        next_cursor = (
+            items[-1]["createdAtEpoch"]
+            if has_more and items
+            and isinstance(items[-1].get("createdAtEpoch"), int)
+            else None
+        )
         unread = (
             db.collection("notifications")
             .where("uid", "==", uid)
@@ -180,6 +192,7 @@ def list_notifications(
             "success": True,
             "notifications": items,
             "unreadCount": unread_count,
+            "nextCursor": next_cursor,
         }
     except HTTPException:
         raise
@@ -188,6 +201,37 @@ def list_notifications(
         raise HTTPException(
             status_code=500,
             detail="Could not load notifications. Please try again later.",
+        )
+
+
+@router.post("/notifications/read-all")
+def mark_all_notifications_read(
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    """Mark own unread notifications read (bounded batch of 100)."""
+    uid = current_user["uid"]
+    try:
+        db = firestore.client()
+        snaps = list(
+            db.collection("notifications")
+            .where("uid", "==", uid)
+            .where("read", "==", False)
+            .limit(100)
+            .stream()
+        )
+        now = int(time.time())
+        for snap in snaps:
+            db.collection("notifications").document(snap.id).set(
+                {"read": True, "readAtEpoch": now}, merge=True
+            )
+        return {"success": True, "markedRead": len(snaps)}
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("mark all notifications read failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not mark notifications read. Please try again later.",
         )
 
 

@@ -52,7 +52,7 @@ def test_mock_start_serves_real_bank_without_answer_key(client):
     assert body["total"] == 29
     assert len(body["questions"]) == 29
     assert body["maxScore"] == 29 * 4
-    assert body["durationSeconds"] == 180 * 60
+    assert body["durationSeconds"] == body["total"] * 180  # proportional (M13)
     subjects = {}
     for q in body["questions"]:
         subjects[q["subject"]] = subjects.get(q["subject"], 0) + 1
@@ -138,8 +138,8 @@ def test_mock_submit_repeat_is_idempotent(client, db):
 
 
 def test_mock_coins_once_per_day_farming_blocked(client, db):
-    # First attempt of the day awards; start+submit-empty farming
-    # afterwards scores but awards 0.
+    # Empty submits award nothing and do not consume the daily
+    # award (M13 farming fix).
     for attempt_no in range(3):
         start = _start(client)
         resp = client.post(
@@ -149,13 +149,9 @@ def test_mock_coins_once_per_day_farming_blocked(client, db):
         )
         body = resp.json()
         assert body["correct"] == 0 and body["score"] == 0
-        if attempt_no == 0:
-            assert body["amountAwarded"] == 50
-            assert body["coinAwardEligible"] is True
-        else:
-            assert body["amountAwarded"] == 0
-            assert body["coinAwardEligible"] is False
-    assert db.store["users"]["user1"]["jeeCoins"] == 150
+        assert body["amountAwarded"] == 0
+        assert body["coinAwardEligible"] is False
+    assert db.store["users"]["user1"]["jeeCoins"] == 100
     # A different user still has their own daily award.
     start = _start(client, headers=USER2)
     body = client.post(
@@ -163,7 +159,7 @@ def test_mock_coins_once_per_day_farming_blocked(client, db):
         json={"attemptId": start["attemptId"], "answers": []},
         headers=USER2,
     ).json()
-    assert body["amountAwarded"] == 50
+    assert body["amountAwarded"] == 0
 
 
 def test_mock_submit_other_users_attempt_and_unknown_404(client):

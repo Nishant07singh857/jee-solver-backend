@@ -46,6 +46,7 @@ _POSITIVE_INT_VARS = {
     "MAX_IMAGE_PIXELS": 200_000_000,
     "GEMINI_TIMEOUT_SECONDS": 600,
     "MAX_REQUEST_BODY_BYTES": 100 * 1024 * 1024,
+    "AI_MAX_OUTPUT_TOKENS": 8192,
 }
 
 
@@ -79,6 +80,11 @@ def _check_allowed_origins(production: bool, errors: list[str]) -> None:
                 )
             continue
         parsed = urlparse(origin)
+        if parsed.username or parsed.password:
+            errors.append(
+                "ALLOWED_ORIGINS entries must not contain userinfo"
+            )
+            return
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             errors.append(
                 "ALLOWED_ORIGINS entries must be origins like "
@@ -139,8 +145,12 @@ def validate_environment() -> str:
         errors.append("LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL")
 
     redis_url = os.getenv("REDIS_URL", "").strip()
-    if redis_url and urlparse(redis_url).scheme not in ("redis", "rediss"):
-        errors.append("REDIS_URL must start with redis:// or rediss://")
+    if redis_url:
+        parsed_redis = urlparse(redis_url)
+        if parsed_redis.scheme not in ("redis", "rediss"):
+            errors.append("REDIS_URL must start with redis:// or rediss://")
+        elif not parsed_redis.hostname:
+            errors.append("REDIS_URL must include a host")
 
     # 0 is meaningful here (leaderboard cache off), so this one is
     # validated separately from _POSITIVE_INT_VARS.
@@ -157,6 +167,17 @@ def validate_environment() -> str:
                 "LEADERBOARD_CACHE_TTL_SECONDS must be an integer"
             )
 
+    # 0 is meaningful (battle coins fully capped), like the cache TTL.
+    battle_cap = os.getenv("BATTLE_DAILY_COIN_CAP", "").strip()
+    if battle_cap:
+        try:
+            if not (0 <= int(battle_cap) <= 1_000_000):
+                errors.append(
+                    "BATTLE_DAILY_COIN_CAP must be between 0 and 1000000"
+                )
+        except ValueError:
+            errors.append("BATTLE_DAILY_COIN_CAP must be an integer")
+
     deep = os.getenv("HEALTH_DEEP_CHECK", "").strip().lower()
     if deep and deep not in ("1", "true", "yes", "0", "false", "no"):
         errors.append("HEALTH_DEEP_CHECK must be true or false")
@@ -169,8 +190,42 @@ def validate_environment() -> str:
     sentry_dsn = os.getenv("SENTRY_DSN", "").strip()
     if sentry_dsn:
         parsed_dsn = urlparse(sentry_dsn)
-        if parsed_dsn.scheme not in ("http", "https") or not parsed_dsn.netloc:
+        # https only (http allowed solely for a localhost dev Sentry).
+        if not parsed_dsn.netloc or not (
+            parsed_dsn.scheme == "https"
+            or (
+                parsed_dsn.scheme == "http"
+                and (parsed_dsn.hostname or "") in ("localhost", "127.0.0.1")
+                and not production
+            )
+        ):
             errors.append("SENTRY_DSN must be an https DSN URL")
+
+    # Sweep additions: validate the newer operator knobs too.
+    for name in ("AUTH_CHECK_REVOKED",):
+        value = os.getenv(name, "").strip().lower()
+        if value and value not in ("1", "true", "yes", "0", "false", "no"):
+            errors.append(f"{name} must be true or false")
+    hops = os.getenv("TRUSTED_PROXY_HOPS", "").strip()
+    if hops:
+        try:
+            if not (1 <= int(hops) <= 10):
+                errors.append("TRUSTED_PROXY_HOPS must be between 1 and 10")
+        except ValueError:
+            errors.append("TRUSTED_PROXY_HOPS must be an integer")
+    ready_cache = os.getenv("READY_CACHE_SECONDS", "").strip()
+    if ready_cache:
+        try:
+            if not (0 <= int(ready_cache) <= 300):
+                errors.append("READY_CACHE_SECONDS must be between 0 and 300")
+        except ValueError:
+            errors.append("READY_CACHE_SECONDS must be an integer")
+    gemini_model = os.getenv("GEMINI_MODEL", "").strip()
+    if gemini_model:
+        import re as _re
+
+        if not _re.fullmatch(r"[A-Za-z0-9._-]{1,100}", gemini_model):
+            errors.append("GEMINI_MODEL contains invalid characters")
 
     if errors:
         raise EnvConfigError(

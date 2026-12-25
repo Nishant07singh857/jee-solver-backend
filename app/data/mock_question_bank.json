@@ -179,12 +179,12 @@
       "options": [
         "v_solid/v_hollow = √(4/3)",
         "v_solid/v_hollow = √(3/2)",
-        "v_solid/v_hollow = √(4/3)",
+        "v_solid/v_hollow = √(2/3)",
         "v_solid/v_hollow = √(3/4)"
       ],
       "correctAnswer": "v_solid/v_hollow = √(4/3)",
       "hint": "Use energy conservation: mgh = ½mv² + ½Iω², with v = Rω for rolling without slipping.",
-      "explanation": "For rolling without slipping: v = Rω\n\nSolid cylinder (I = MR²/2):\nMgh = ½Mv² + ½(MR²/2)(v/R)²\nMgh = ½Mv² + ¼Mv²\nMgh = (3/4)Mv²\nv_solid = √(4gh/3)\n\nHollow cylinder (I = MR²):\nMgh = ½Mv² + ½(MR²)(v/R)²\nMgh = ½Mv² + ½Mv²\nMgh = Mv²\nv_hollow = √(gh)\n\nRatio: v_solid/v_hollow = √(4gh/3)/√(gh) = √(4/3)\n\nAnswer: A (= C, both say √(4/3) — correct is A)"
+      "explanation": "For rolling without slipping: v = Rω\n\nSolid cylinder (I = MR²/2):\nMgh = ½Mv² + ½(MR²/2)(v/R)²\nMgh = ½Mv² + ¼Mv²\nMgh = (3/4)Mv²\nv_solid = √(4gh/3)\n\nHollow cylinder (I = MR²):\nMgh = ½Mv² + ½(MR²)(v/R)²\nMgh = ½Mv² + ½Mv²\nMgh = Mv²\nv_hollow = √(gh)\n\nRatio: v_solid/v_hollow = √(4gh/3)/√(gh) = √(4/3)\n\nAnswer: A"
     },
     {
       "id": "2022_phy_2",
@@ -291,7 +291,7 @@
       "options": [
         "-0.036 V",
         "+0.045 V",
-        "-0.036 V",
+        "+0.036 V",
         "+0.33 V"
       ],
       "correctAnswer": "-0.036 V",

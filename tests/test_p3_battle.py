@@ -101,7 +101,7 @@ def test_non_participant_cannot_read_or_answer(client, db):
     # A battle between user1 and a third party, seeded server-side.
     battle_id = _started_battle(client)
     db.store["battles"][battle_id]["player2"]["uid"] = "someone-else"
-    assert client.get(f"/api/v1/users/battle/{battle_id}", headers=U2).status_code == 403
+    assert client.get(f"/api/v1/users/battle/{battle_id}", headers=U2).status_code == 404  # no existence probing (M11)
     assert _answer(client, U2, battle_id, 0, 0).status_code == 403
     assert client.post(
         f"/api/v1/users/battle/{battle_id}/advance", json={}, headers=U2
@@ -119,14 +119,18 @@ def test_server_scoring_correct_wrong_and_reveal(client, db):
     r1 = _answer(client, U1, battle_id, 0, correct)
     assert r1.status_code == 200
     body = r1.json()
-    assert 10 <= body["points"] <= 100
-    assert body["correctIndex"] is None  # not revealed until both lock
-    assert body["battle"]["player1"]["score"] == body["points"]
+    # Points/score hidden until both lock (M11): no correctness
+    # inference from a score delta before the reveal.
+    assert body["points"] is None
+    assert body["isCorrect"] is None
+    assert body["correctIndex"] is None
+    assert body["battle"]["player1"]["score"] == 0
     assert body["battle"]["player2"]["score"] == 0
 
     r2 = _answer(client, U2, battle_id, 0, wrong)
     assert r2.json()["points"] == -20
     assert r2.json()["correctIndex"] == correct
+    assert 10 <= r2.json()["battle"]["player1"]["score"] <= 100
     assert r2.json()["battle"]["player2"]["score"] == -20
 
 
@@ -137,7 +141,8 @@ def test_answer_idempotent_same_and_locked_against_change(client, db):
     repeat = _answer(client, U1, battle_id, 0, correct)
     assert repeat.status_code == 200
     assert repeat.json()["alreadyAnswered"] is True
-    assert repeat.json()["battle"]["player1"]["score"] == first["points"]
+    assert first["points"] is None  # hidden until both lock
+    assert repeat.json()["battle"]["player1"]["score"] == 0
     # Changing a locked answer (or answering a stale question) fails.
     other = (correct + 1) % len(db.store["battles"][battle_id]["questions"][0]["options"])
     assert _answer(client, U1, battle_id, 0, other).status_code == 409
@@ -163,7 +168,8 @@ def test_cannot_change_opponent_score_via_payload(client, db):
     assert resp.status_code == 200
     battle = db.store["battles"][battle_id]
     assert battle["player1"]["score"] == 0
-    assert battle["player2"]["score"] == resp.json()["points"]
+    # Score applies only after both lock; tamper moved nothing.
+    assert battle["player2"]["score"] == 0
     # Claiming the opponent's uid outright is a hard 403.
     assert _answer(client, U2, battle_id, 0, correct, uid="user1").status_code == 403
 

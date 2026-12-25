@@ -43,7 +43,6 @@ scripts
 generate_questions.py
 build_brain.py
 check_db.py
-package.json
 
 # Docs are not needed to build or run (P3).
 *.md

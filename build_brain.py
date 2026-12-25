@@ -30,12 +30,18 @@ def build_brain():
             print(f"⚠️ Error reading {os.path.basename(pdf_path)}: {e}")
 
     print(f"✅ Loaded {len(documents)} pages in total.")
+    if not documents:
+        print("❌ No readable pages in those PDFs; index not built.")
+        return
 
     print("✂️ Chunking text into smaller paragraphs...")
     # Split text into chunks of 1000 characters with 200 character overlap
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
     chunks = text_splitter.split_documents(documents)
     print(f"✅ Created {len(chunks)} chunks.")
+    if not chunks:
+        print("❌ No text chunks produced; index not built.")
+        return
 
     print("🤖 Converting text to Vectors (Embedding) using local Mac M2... (Don't worry, it's a very light model!)")
     # Using a very lightweight model that will NOT heat up your Mac M2

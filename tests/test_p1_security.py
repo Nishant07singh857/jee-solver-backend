@@ -7,7 +7,7 @@ Firebase/Gemini/Groq call is made.
 
 import io
 import json
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -183,7 +183,8 @@ def test_upload_ai_error_does_not_leak(client):
             files={"file": ("q.png", _png_bytes(), "image/png")},
             headers=USER1,
         )
-    assert resp.status_code == 500
+    # Provider/upstream failure is a 502 (like mentor/ask), not 500.
+    assert resp.status_code == 502
     assert SECRET_MARKER not in resp.text
 
 
@@ -286,7 +287,7 @@ def test_leaderboard_limit_capped_and_uid_not_exposed(client):
 
 
 def test_streak_bonus_and_corrupt_stored_values(client, db):
-    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
     db.store["users"]["user1"].update(
         {"streak": 6, "lastActiveDate": yesterday, "jeeCoins": 100}
     )
@@ -311,15 +312,23 @@ def test_streak_bonus_and_corrupt_stored_values(client, db):
 # ---------- Input length / numeric caps on owned endpoints ----------
 
 def test_save_memory_length_caps(client):
+    # Long voice query as topic: trimmed server-side, not a silent
+    # 422 (features sweep JARVIS save-memory).
     resp = client.post(
         "/api/v1/users/save-memory",
-        json={"topic": "x" * 201, "context": "ok"},
+        json={"topic": "word " * 100, "context": "ok"},
+        headers=USER1,
+    )
+    assert resp.status_code == 200, resp.text
+    resp = client.post(
+        "/api/v1/users/save-memory",
+        json={"topic": "x" * 2001, "context": "ok"},
         headers=USER1,
     )
     assert resp.status_code == 422
     resp = client.post(
         "/api/v1/users/save-memory",
-        json={"topic": "Optics", "context": "x" * 2001},
+        json={"topic": "Optics", "context": "x" * 4001},
         headers=USER1,
     )
     assert resp.status_code == 422

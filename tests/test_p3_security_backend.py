@@ -25,6 +25,13 @@ USER2 = auth_header(USER2_TOKEN)
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = BACKEND_ROOT.parent / "frontend"
 
+# See test_p3_final_integration.py: cross-repo check, skipped in
+# the standalone backend repo where no sibling frontend exists.
+requires_frontend = pytest.mark.skipif(
+    not FRONTEND_ROOT.is_dir(),
+    reason="sibling frontend checkout not present (standalone backend repo)",
+)
+
 
 def _start_assessment(client, headers=USER1):
     resp = client.post("/api/v1/users/assessment/start", json={},
@@ -466,6 +473,7 @@ def test_firestore_rules_p3_invariants():
     assert "data.keys().hasOnly(" in rules  # userProgress allowlist
 
 
+@requires_frontend
 def test_frontend_firebase_no_hardcoded_config_no_demo_token():
     # Runtime fix H-2: config/demo-mode logic SDK-free
     # lib/firebaseConfig.js mein gaya; lib/firebase.js sirf

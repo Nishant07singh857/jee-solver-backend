@@ -52,8 +52,14 @@ def get_rag_brain():
                 "deserialization; only point this at an index you "
                 "built and trust"
             )
+            # Pin the embedding model revision when the operator
+            # sets EMBEDDING_MODEL_REVISION (supply-chain hygiene);
+            # the index must have been built with the same model.
+            revision = os.getenv("EMBEDDING_MODEL_REVISION", "").strip()
             embeddings = HuggingFaceEmbeddings(
-                model_name="all-MiniLM-L6-v2"
+                model_name="all-MiniLM-L6-v2",
+                **({"model_kwargs": {"revision": revision}}
+                   if revision else {}),
             )
             _brain = FAISS.load_local(
                 index_path,

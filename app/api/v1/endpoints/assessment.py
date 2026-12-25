@@ -28,8 +28,8 @@ Contract (frontend assessment page builds on exactly this):
               answers: [ { questionId, selectedIndex } ] }
             // selectedIndex indexes start's options[]; null or an
             // omitted question = unattempted. Client-sent score /
-            // correct / coins fields are ignored (unknown fields are
-            // dropped by the request model).
+            // correct / coins fields are rejected (extra="forbid"
+            // request model -> 422), never trusted.
       200: { success, diagnostic: true, coinsAwarded: 0, attemptId,
              alreadySubmitted, total, correct, incorrect,
              unattempted, score, maxScore, accuracy,
@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import logging
 import random
+from datetime import datetime, timezone
 import time
 import uuid
 from typing import List, Optional
@@ -186,6 +187,25 @@ def assessment_start(
 
         # Resume an unexpired in-progress attempt instead of minting
         # unbounded attempt documents on every page load / retry.
+        # The per-user claim pointer is checked first; the bounded
+        # query remains as a fallback for pre-claim attempts.
+        claim_doc = db.collection("assessmentClaims").document(uid).get()
+        if claim_doc.exists:
+            claimed_id = (claim_doc.to_dict() or {}).get("attemptId")
+            if claimed_id:
+                doc = db.collection("assessmentAttempts").document(claimed_id).get()
+                attempt = (doc.to_dict() or {}) if doc.exists else {}
+                try:
+                    exp = int(attempt.get("expiresAtEpoch", 0))
+                except (TypeError, ValueError):
+                    exp = 0
+                if (
+                    doc.exists
+                    and attempt.get("uid") == uid
+                    and attempt.get("status") == "in_progress"
+                    and exp > now
+                ):
+                    return _start_response(doc.id, attempt, bank, resumed=True)
         existing = (
             db.collection("assessmentAttempts")
             .where("uid", "==", uid)
@@ -195,7 +215,11 @@ def assessment_start(
         )
         for doc in existing:
             attempt = doc.to_dict() or {}
-            if int(attempt.get("expiresAtEpoch", 0)) > now:
+            try:
+                exp = int(attempt.get("expiresAtEpoch", 0))
+            except (TypeError, ValueError):
+                continue  # junk epoch: never 500, just not resumable
+            if exp > now:
                 return _start_response(doc.id, attempt, bank, resumed=True)
 
         questions = list(load_bank())
@@ -218,8 +242,49 @@ def assessment_start(
             order = list(range(len(question["options"])))
             rng.shuffle(order)
             attempt["optionOrders"][question["id"]] = order
-        db.collection("assessmentAttempts").document(attempt_id).set(attempt)
-        return _start_response(attempt_id, attempt, bank, resumed=False)
+        attempt["expiresAt"] = datetime.fromtimestamp(
+            attempt["expiresAtEpoch"], timezone.utc
+        )
+        # Transactional claim (M10): concurrent starts race on the
+        # claim doc; the loser returns the winner's attempt instead
+        # of minting a second active attempt.
+        attempt_ref = db.collection("assessmentAttempts").document(attempt_id)
+        claim_ref = db.collection("assessmentClaims").document(uid)
+
+        def claim_work(transaction):
+            claim = transaction.get(claim_ref)
+            existing_id = (
+                (claim.to_dict() or {}).get("attemptId")
+                if claim.exists else None
+            )
+            if existing_id and existing_id != attempt_id:
+                doc = transaction.get(
+                    db.collection("assessmentAttempts").document(existing_id)
+                )
+                existing = (doc.to_dict() or {}) if doc.exists else {}
+                try:
+                    exp = int(existing.get("expiresAtEpoch", 0))
+                except (TypeError, ValueError):
+                    exp = 0
+                if (
+                    doc.exists
+                    and existing.get("status") == "in_progress"
+                    and exp > now
+                ):
+                    return existing_id, existing
+            transaction.set(attempt_ref, attempt)
+            transaction.set(claim_ref, {
+                "uid": uid,
+                "attemptId": attempt_id,
+                "claimedAtEpoch": now,
+            })
+            return attempt_id, attempt
+
+        final_id, final_attempt = _run_transaction(db, claim_work)
+        return _start_response(
+            final_id, final_attempt, bank,
+            resumed=final_id != attempt_id,
+        )
     except HTTPException:
         raise
     except Exception:
@@ -264,7 +329,11 @@ def assessment_submit(
                 stored = dict(attempt.get("result") or {})
                 stored["alreadySubmitted"] = True
                 return stored
-            if int(time.time()) > int(attempt.get("expiresAtEpoch", 0)):
+            try:
+                attempt_expires = int(attempt.get("expiresAtEpoch", 0))
+            except (TypeError, ValueError):
+                attempt_expires = 0
+            if int(time.time()) > attempt_expires:
                 raise HTTPException(
                     status_code=410,
                     detail=(

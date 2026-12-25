@@ -1,5 +1,7 @@
+import hashlib
 import os
 import json
+import re
 import time
 import random
 import requests
@@ -46,6 +48,7 @@ NTA_SYLLABUS = {
 }
 
 DATASET_FILE = "jee_custom_dataset.jsonl"
+DRY_RUN = "--apply" not in sys.argv
 
 def append_to_dataset(q_data):
     with open(DATASET_FILE, "a") as f:
@@ -96,7 +99,9 @@ CRITICAL RULES:
                 continue
                 
             if not response.ok:
-                print(f"❌ Groq API Error: {response.text}")
+                # Never print provider response bodies (may echo
+                # prompts/keys); status only.
+                print(f"❌ Groq API Error: HTTP {response.status_code}")
                 response.raise_for_status()
                 
             raw_text = response.json()["choices"][0]["message"]["content"]
@@ -113,8 +118,24 @@ CRITICAL RULES:
     try:
         q = json.loads(raw_text)
         opts = q["options"]
-        ai = int(q["answer_index"])
-            
+        ai = q["answer_index"]
+        # LLM output is untrusted: never save a malformed question
+        # into the shared pool (the API filters bad rows on serve,
+        # but the pool should not accumulate junk).
+        if (
+            not isinstance(q.get("question"), str)
+            or not q["question"].strip()
+            or not isinstance(opts, list)
+            or len(opts) != 4
+            or any(not isinstance(o, str) or not o.strip() for o in opts)
+            or isinstance(ai, bool)
+            or not isinstance(ai, int)
+            or not (0 <= ai < 4)
+            or len({o.strip().lower() for o in opts}) != 4
+        ):
+            print("❌ Malformed question from model; not saved.", flush=True)
+            return 0
+
         formatted_q = {
             "subject": subject,
             "topic": topic,
@@ -124,16 +145,37 @@ CRITICAL RULES:
             "correctAnswer": opts[ai],
             "hint": q.get("hint", ""),
             "explanation": q.get("explanation", ""),
-            "source": f"groq_{MODEL_NAME}"
+            # Quarantined like API-generated rows (sweep H4): not
+            # served to users until owner review sets
+            # reviewStatus="approved".
+            "source": "ai_generated",
+            "reviewStatus": "pending_review",
+            "generatedBy": f"groq_{MODEL_NAME}",
         }
         
+        if DRY_RUN:
+            print("🔎 Dry run: question validated, not saved. "
+                  "Re-run with --apply to write.", flush=True)
+            return 1
         append_to_dataset(formatted_q)
-        
-        # Save to Firebase too!
         if db:
             from firebase_admin import firestore as fs
-            col = db.collection("questions").document()
-            formatted_q["id"] = col.id
+            # Deterministic content id = dedupe (same question
+            # generated twice maps to one quarantined doc).
+            normalized = re.sub(
+                r"\s+", " ", formatted_q["question"].strip().lower()
+            )
+            content_hash = hashlib.sha256(
+                f"{subject}\x00{normalized}".encode("utf-8")
+            ).hexdigest()
+            doc_id = f"q_{content_hash[:32]}"
+            col = db.collection("questions").document(doc_id)
+            if col.get().exists:
+                print("♻️ Duplicate question already pooled; skipped.",
+                      flush=True)
+                return 1
+            formatted_q["id"] = doc_id
+            formatted_q["contentHash"] = content_hash
             formatted_q["createdAt"] = fs.SERVER_TIMESTAMP
             col.set(formatted_q)
             
@@ -165,5 +207,14 @@ def run_cloud_generator(target=1000):
         # Sleeping for 2.5 seconds keeps us perfectly under the limit!
         time.sleep(2.5)
 
+# Dry-run by default (sweep M21): writing unreviewed AI questions
+# into production Firestore must be an explicit operator choice.
 if __name__ == "__main__":
-    run_cloud_generator(1000)
+    target = 10
+    for arg in sys.argv[1:]:
+        if arg.startswith("--target="):
+            target = max(1, min(int(arg.split("=", 1)[1]), 1000))
+    if DRY_RUN:
+        print("🔎 DRY RUN (no writes). Use --apply --target=N to save "
+              "quarantined questions.", flush=True)
+    run_cloud_generator(target)

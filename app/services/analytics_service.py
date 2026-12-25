@@ -2,8 +2,8 @@
 
 Data sources (verified against the frontend, 2026-12-23):
 
-- ``quizResults`` (written by ``frontend/pages/quiz.js``
-  ``saveQuizResultsToFirebase``): one document per completed quiz with
+- ``quizResults`` (written server-side by quiz-submit since the
+  final sweep; older rows were client-written by quiz.js): one document per completed quiz with
   ``userId``, ``quizTitle``, ``totalQuestions``, ``correctAnswers``,
   ``accuracy``, ``timeSpent``, ``completedAt`` (server timestamp),
   ``subject``, ``difficulty`` and ``questions`` — a list of
@@ -37,6 +37,13 @@ import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+# Students are in India: day boundaries (weekly chart, consistency)
+# use Asia/Kolkata, not UTC (sweep M13/M14 -- UTC reset at 05:30 IST
+# split one study evening across two "days").
+IST = ZoneInfo("Asia/Kolkata")
+MAX_LABELS = 50  # distinct subject/topic labels kept; rest -> Other
 
 logger = logging.getLogger(__name__)
 
@@ -69,12 +76,18 @@ def _get_db():
 
 def _fetch_collection(db, name: str, uid: str) -> list[dict[str, Any]]:
     try:
-        docs = (
-            db.collection(name)
-            .where("userId", "==", uid)
-            .limit(MAX_DOCS_PER_COLLECTION)
-            .stream()
-        )
+        query = db.collection(name).where("userId", "==", uid)
+        if name == "quizResults":
+            # Recency order before the cap (M14): without order_by
+            # the 1000-doc cap kept an arbitrary subset and trends
+            # were computed from stale data. Index (userId,
+            # completedAt DESC) is declared in firestore.indexes.
+            from firebase_admin import firestore as _fs
+
+            query = query.order_by(
+                "completedAt", direction=_fs.Query.DESCENDING
+            )
+        docs = query.limit(MAX_DOCS_PER_COLLECTION).stream()
         rows = []
         for doc in docs:
             data = doc.to_dict() or {}
@@ -128,6 +141,8 @@ def _parse_date(value: Any) -> Optional[date]:
     if value is None:
         return None
     if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            return value.astimezone(IST).date()
         return value.date()
     if isinstance(value, date):
         return value
@@ -140,12 +155,15 @@ def _parse_date(value: Any) -> Optional[date]:
             return None
     if isinstance(value, (int, float)):
         try:
-            return datetime.fromtimestamp(value, tz=timezone.utc).date()
+            return datetime.fromtimestamp(value, tz=IST).date()
         except (OverflowError, OSError, ValueError):
             return None
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).date()
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                return parsed.astimezone(IST).date()
+            return parsed.date()
         except ValueError:
             return None
     return None
@@ -223,7 +241,26 @@ def _subject_topic_stats(
             topics[subject][topic]["total"] += total
             topics[subject][topic]["correct"] += correct
 
-    return dict(subjects), {s: dict(t) for s, t in topics.items()}
+    # Cap distinct labels (M14): client-written docs could mint
+    # unbounded subject/topic keys and bloat every response. Keep
+    # the busiest MAX_LABELS topics per subject, fold the rest
+    # into "Other".
+    capped_topics: dict[str, dict[str, dict[str, int]]] = {}
+    for subject, topic_stats in topics.items():
+        if len(topic_stats) <= MAX_LABELS:
+            capped_topics[subject] = dict(topic_stats)
+            continue
+        ranked = sorted(
+            topic_stats.items(), key=lambda kv: -kv[1]["total"]
+        )
+        kept = dict(ranked[:MAX_LABELS])
+        other = {"total": 0, "correct": 0}
+        for _topic, stats in ranked[MAX_LABELS:]:
+            other["total"] += stats["total"]
+            other["correct"] += stats["correct"]
+        kept["Other"] = other
+        capped_topics[subject] = kept
+    return dict(subjects), capped_topics
 
 
 def _level(accuracy: Optional[float], questions_attempted: int) -> str:
@@ -261,7 +298,9 @@ def overall(data: dict[str, Any]) -> dict[str, Any]:
                        _as_int(r.get("totalAttempts"))))
             for r in user_progress
         )
-        total_quizzes = None  # per-question records, not whole quizzes
+        # Stable schema (M14): always an int. Per-question records
+        # are not whole quizzes, so the honest count is 0.
+        total_quizzes = 0
         source = "userProgress"
     else:
         return {
@@ -300,7 +339,7 @@ def weekly(data: dict[str, Any], today: Optional[date] = None) -> dict[str, Any]
         # weekly series to report from it.
         return {"has_data": False, "message": NO_DATA_MESSAGE, "days": []}
 
-    today = today or datetime.now(timezone.utc).date()
+    today = today or datetime.now(IST).date()
     per_day: dict[date, dict[str, int]] = defaultdict(
         lambda: {"questions": 0, "correct": 0, "quizzes": 0}
     )
@@ -327,7 +366,12 @@ def weekly(data: dict[str, Any], today: Optional[date] = None) -> dict[str, Any]
                 "accuracy": _accuracy(stats["correct"], stats["questions"]),
             }
         )
-    return {"has_data": True, "message": None, "days": days}
+    in_window = any(d["quizzes"] > 0 for d in days)
+    return {
+        "has_data": in_window,
+        "message": None if in_window else NO_DATA_MESSAGE,
+        "days": days,
+    }
 
 
 def subject_progress(data: dict[str, Any]) -> dict[str, Any]:
@@ -469,7 +513,7 @@ def performance_analysis(data: dict[str, Any],
     trend = _recent_trend(data["quiz_results"])
 
     # Consistency: share of the last 7 days with at least one quiz.
-    today = today or datetime.now(timezone.utc).date()
+    today = today or datetime.now(IST).date()
     active_days = {
         day
         for day in (_parse_date(r.get("completedAt"))

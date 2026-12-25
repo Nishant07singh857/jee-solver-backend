@@ -23,7 +23,8 @@ publishing details.
 
 ## What this API does to stay safe (summary)
 
-- Every route except `GET /` and `GET /api/v1/health` requires a
+- Every route except `GET /`, `GET /api/v1/health` and
+  `GET /api/v1/ready` (plus their `HEAD` forms) requires a
   verified Firebase ID token; the uid always comes from the token
   and a mismatched uid in a request is rejected (403).
 - Credentials come from environment/secret store only. The app

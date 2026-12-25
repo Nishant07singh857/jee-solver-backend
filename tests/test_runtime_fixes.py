@@ -18,7 +18,7 @@ USER1 = auth_header(USER1_TOKEN)
 USER2 = auth_header(USER2_TOKEN)
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
-ANSWER_FIELDS = ("answer_index", "correctAnswer", "explanation", "hint")
+ANSWER_FIELDS = ("answer_index", "correctAnswer", "explanation")  # hint is served (not the key)
 
 
 def _seed_bank(db, n=5, subject="Physics", topic="Optics"):
@@ -54,7 +54,8 @@ def test_generate_quiz_no_answer_key_and_session_stored(client, db):
     for q in body["questions"]:
         assert q["id"]  # never null (F-5)
         assert set(q) == {
-            "id", "question", "options", "subject", "topic", "difficulty",
+            "id", "question", "options", "subject", "topic",
+            "difficulty", "hint",
         }
         for field in ANSWER_FIELDS:
             assert field not in q
@@ -415,9 +416,11 @@ def test_streak_new_doc_has_display_name(client, db):
     resp = client.post("/api/v1/users/update-streak", headers=USER1)
     assert resp.status_code == 200, resp.text
     doc = db.store["users"]["user1"]
-    assert doc["displayName"]  # from token email prefix, not Anonymous
+    # No email-prefix display name (M11 privacy): token has no name,
+    # so no displayName is invented from the email.
+    assert "displayName" not in doc
     board = client.get("/api/v1/users/leaderboard", headers=USER1).json()
-    assert doc["displayName"] in {
+    assert "Anonymous" in {
         row["name"] for row in board["leaderboard"]
     }
 
@@ -691,7 +694,7 @@ def test_quiz_contract_exact_response_shape(client, db):
     for q in body["questions"]:
         assert set(q) == {
             "id", "question", "options", "subject", "topic",
-            "difficulty",
+            "difficulty", "hint",
         }
     resp = client.post(
         "/api/v1/questions/quiz-submit",

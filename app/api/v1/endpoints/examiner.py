@@ -35,10 +35,12 @@ async def check_attempt(file: UploadFile = File(...), current_user: dict = Depen
     except HTTPException:
         raise
     except GeminiNotConfigured:
-        raise HTTPException(status_code=500, detail="AI service is unavailable.")
+        raise HTTPException(status_code=503, detail="AI service is unavailable.")
     except Exception:
+        # Upstream provider failure is a 502 (like mentor/ask), not a
+        # 500. Detail is generic; main.py adds the clean envelope.
         logger.exception("AI examiner request failed")
         raise HTTPException(
-            status_code=500,
+            status_code=502,
             detail="AI examiner is unavailable right now. Please try again later.",
-        )
+        ) from None

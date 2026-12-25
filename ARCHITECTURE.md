@@ -64,7 +64,8 @@ sender (Firebase Auth handles its own verification/reset mail), no
 background worker or queue (every job is done inside the request),
 no object storage (uploaded photos are processed in memory and
 discarded; nothing is persisted — see DEPLOYMENT.md runbooks), and
-no cache layer beyond rate-limit counters.
+no shared cache layer beyond rate-limit counters and the
+in-process leaderboard TTL cache (`app/core/cache.py`).
 
 ## Data flow (the paths that matter)
 
@@ -109,12 +110,19 @@ predicted rank: a student with no data gets `has_data: false` and
 | Collection | Written by | Read by client? | Purpose |
 |---|---|---|---|
 | `users/{uid}` | client (profile fields, allowlisted) + backend (coins, unlocks, streak) | own doc only | profile + economy state |
-| `quizResults`, `mistakeBank`, `userProgress`, `userBookmarks` | client, owner-checked by rules | own docs only | practice history, revision, bookmarks |
-| `questions` | nobody via API (seeded out of band) | signed-in read | shared question pool |
+| `quizResults` | backend only (quiz-submit from server scoring; offline-result re-scored from the server bank) | own docs only | practice history; clients cannot create (forge-proof) |
+| `mistakeBank`, `userBookmarks` | client, owner-checked by rules | own docs only | revision, bookmarks |
+| `userProgress` | backend (attempt counters) + client (revision/bookmark flags only; counters immutable in rules) | own docs only | per-topic progress |
+| `questions` | backend (generate-quiz background save, `generate_questions.py`) | never — docs carry answer keys | shared pool; AI rows quarantined `pending_review` until owner approval |
 | `battles/{id}` | backend only | participants, read-only | public battle state |
 | `battlePrivate/{id}` | backend only | never | battle answer keys |
 | `mockAttempts`, `assessmentAttempts` | backend only | never | attempts + server-held keys/scores |
 | `coinAwards` | backend only | never | once-only coin award ledger |
+| `storePurchases` | backend only | never | purchase ledger/receipts |
+| `matchmakingClaims`, `assessmentClaims` | backend only | never | per-user active-slot claims (concurrency) |
+| `quizSessions`, `progressRecords` | backend only | never | quiz sessions + server-verified progress |
+| `notifications` | backend only | own docs, read-only | in-app notifications + email/push outbox |
+| `cache` | backend only | never | shared TTL cache entries (Redis alternative) |
 
 Rules summary (`firestore.rules`): default deny at the bottom,
 owner-only access for student data, economy/score fields writable
@@ -189,7 +197,8 @@ app/api/v1/endpoints/    One router per feature area: questions (AI quiz/
                          chat/photo), solutions, mentor, examiner,
                          progress, ml (analytics), users (coins/store/
                          battle/mock/streak/leaderboard), assessment,
-                         rag_features (flashcards/NCERT mock generation).
+                         notifications, rag_features (flashcards/NCERT
+                         mock generation).
 app/core/                Cross-cutting: auth (token verify), firebase_init
                          (env-only credentials, fail-closed), env_validation
                          (startup checks), rate_limit, upload_validation,
@@ -198,7 +207,8 @@ app/core/                Cross-cutting: auth (token verify), firebase_init
 app/services/            analytics_service (real-data aggregation),
                          battle_service (matchmaking/scoring),
                          mock_bank (question bank loader),
-                         coin_migration (legacy balance merge).
+                         coin_migration (legacy balance merge),
+                         notification_service (in-app + outbox).
 app/data/                mock_question_bank.json — the 29-question bank
                          (Physics 13, Chemistry 8, Maths 8) shared by
                          mock/assessment/battle.

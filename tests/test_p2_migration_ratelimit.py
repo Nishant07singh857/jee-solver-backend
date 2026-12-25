@@ -330,7 +330,7 @@ def test_gemini_client_uses_google_genai_sdk(monkeypatch):
     assert call.kwargs["model"] == "gemini-2.5-flash"
     assert call.kwargs["contents"] == "prompt"
     assert call.kwargs["config"].max_output_tokens == 4096
-    assert call.kwargs["config"].http_options.timeout == 60_000
+    assert call.kwargs["config"].http_options.timeout == 25_000  # inside the frontend 30s timeout
 
 
 def test_gemini_client_missing_key_raises(monkeypatch):
@@ -377,4 +377,4 @@ def test_every_route_smoke_auth(client):
     # All 43 paths exercised (3 public + 41 protected routes; +5
     # battle, +3 assessment, +1 ready in P3; +4 notifications L20
     # -- GET+PUT share one path -- +1 metrics L19).
-    assert len(seen) == 45, seen  # +1 quiz-submit (runtime F-1), +1 bank-quiz (PYQ bank session)
+    assert len(seen) == 47, seen  # +quiz-submit, +bank-quiz, +notifications/read-all, +offline-result

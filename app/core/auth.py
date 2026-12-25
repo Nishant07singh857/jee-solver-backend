@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+import os
+
 from fastapi import Header, HTTPException, Request
 from firebase_admin import auth as firebase_auth
 
@@ -88,7 +90,16 @@ def get_current_user(
         record_auth_failure(ip, token)
         raise _throttled(retry_after)
     try:
-        decoded = firebase_auth.verify_id_token(token)
+        # check_revoked (sweep M3): a revoked/disabled user's token
+        # must stop working immediately, not at expiry (up to 1h).
+        # AUTH_CHECK_REVOKED=false is an operator escape hatch if the
+        # extra revocation lookup ever becomes a latency problem.
+        check_revoked = os.getenv(
+            "AUTH_CHECK_REVOKED", "true"
+        ).strip().lower() not in ("0", "false", "no")
+        decoded = firebase_auth.verify_id_token(
+            token, check_revoked=check_revoked
+        )
     except Exception:
         retry_after = record_auth_failure(ip, token)
         if retry_after:

@@ -49,7 +49,6 @@ REVEAL_SECONDS = 2
 WAITING_TTL_SECONDS = 60
 
 POINTS_WRONG = -20
-POINTS_TIMEOUT = 0
 POINTS_CORRECT_MIN = 10
 POINTS_CORRECT_MAX = 100
 
@@ -85,6 +84,14 @@ def pick_battle_questions(bank: list[dict], rng: random.Random | None = None):
             {
                 "questionId": question["id"],
                 "correctIndex": options.index(question["correctAnswer"]),
+                # All indexes whose text is the correct answer, so
+                # scoring never depends on which identical option a
+                # player picked (defence in depth; bank validation
+                # now rejects duplicates outright).
+                "correctIndexes": [
+                    i for i, o in enumerate(options)
+                    if o == question["correctAnswer"]
+                ],
             }
         )
     return public, private
@@ -104,13 +111,15 @@ def score_answer(*, is_correct: bool, seconds_remaining: float) -> int:
     return max(POINTS_CORRECT_MIN, min(POINTS_CORRECT_MAX, scaled))
 
 
-def outcome_for(my_score: int, opponent_score: int) -> str:
-    """P1 coin-reward reason for a finished battle's scores."""
-    if my_score > opponent_score:
-        return "battle_win"
-    if my_score == opponent_score:
-        return "battle_tie"
-    return "battle_loss"
+
+def is_correct_index(private_question: dict, selected) -> bool:
+    """True if ``selected`` is any correct option index."""
+    if selected is None:
+        return False
+    indexes = private_question.get("correctIndexes")
+    if isinstance(indexes, list) and indexes:
+        return selected in indexes
+    return selected == private_question.get("correctIndex")
 
 
 def advance_due(battle: dict, now: float) -> bool:

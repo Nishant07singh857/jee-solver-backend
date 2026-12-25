@@ -282,9 +282,11 @@ def test_cache_unit_expiry_invalidate_stats():
 
 # ---------------- L19: metrics ----------------
 
-def test_metrics_requires_auth_and_is_aggregate_only(client):
+def test_metrics_requires_auth_and_is_aggregate_only(client, monkeypatch):
     assert client.get("/api/v1/metrics").status_code == 401
-
+    # Operator-only (M5): a plain student gets 403.
+    assert client.get("/api/v1/metrics", headers=U1).status_code == 403
+    monkeypatch.setenv("METRICS_ALLOWED_UIDS", "user1")
     client.get("/api/v1/users/leaderboard", headers=U1)
     resp = client.get("/api/v1/metrics", headers=U1)
     assert resp.status_code == 200
@@ -312,11 +314,12 @@ def test_health_ready_still_public_and_shallow(client):
 
 # ---------------- L21: bounded matchmake scan ----------------
 
-def test_matchmake_scan_bounded_to_oldest_50(client, db):
+def test_matchmake_expires_stale_rooms_and_joins_fresh(client, db):
     now = time.time()
     # 50 expired waiting rooms (oldest) fill the bounded scan; a
-    # fresh joinable room sits just past the cap. Bounded behaviour:
-    # user1 opens their own room instead of scanning unboundedly.
+    # fresh joinable room sits just past the cap. Sweep H5: stale
+    # rooms are expired during the scan and the rescan joins the
+    # fresh room instead of starving behind the clog.
     for i in range(50):
         db.store["battles"][f"expired-{i}"] = {
             "status": "waiting",
@@ -343,6 +346,7 @@ def test_matchmake_scan_bounded_to_oldest_50(client, db):
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["status"] == "waiting"
-    assert body["battleId"] != "fresh-room"
-    assert body["player1"]["uid"] == "user1"
+    assert body["status"] == "playing"
+    assert body["battleId"] == "fresh-room"
+    assert body["player2"]["uid"] == "user1"
+    assert db.store["battles"]["expired-0"]["status"] == "cancelled"

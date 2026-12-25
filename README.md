@@ -117,9 +117,16 @@ Firebase credentials are missing or invalid (fail-closed).
 | `LOG_LEVEL` | no | `DEBUG`/`INFO` (default)/`WARNING`/`ERROR`/`CRITICAL` |
 | `WRITE_RATE_LIMIT_MAX_REQUESTS` / `WRITE_RATE_LIMIT_WINDOW_SECONDS` | no | Per-user write budget (defaults 120 per 60s) |
 | `READ_RATE_LIMIT_MAX_REQUESTS` / `READ_RATE_LIMIT_WINDOW_SECONDS` | no | Per-user expensive-read budget (defaults 300 per 60s) |
-| `GEMINI_TIMEOUT_SECONDS` | no | Gemini call timeout (default 60) |
+| `GEMINI_TIMEOUT_SECONDS` | no | Gemini call timeout (default 25) |
 | `MAX_REQUEST_BODY_BYTES` | no | Overall request body cap (JSON bodies are additionally capped at 256 KB) |
 | `FAISS_INDEX_PATH` | no | Path to a FAISS index **you built and trust** (loading uses pickle deserialisation). Unset = RAG off |
+| `EXPLANATION_RATE_LIMIT_MAX_REQUESTS` / `_WINDOW_SECONDS` | no | Explanation bucket, separate from shared LLM budget (defaults 90 per 600s) |
+| `UNAUTH_RATE_LIMIT_MAX_FAILURES` / `_WINDOW_SECONDS`, `UNAUTH_TOKEN_REPLAY_LIMIT` | no | Per-IP failed-auth throttle (defaults 30 per 300s, replay 10) |
+| `TRUST_PROXY_HEADERS` | behind trusted proxy only | Trust `X-Forwarded-For` for the IP throttle; never set when clients reach the app directly |
+| `BATTLE_DAILY_COIN_CAP` | no | Max battle coins per user per UTC day (default 300, 0 = off) |
+| `AI_MAX_OUTPUT_TOKENS` | no | Hard cap on AI output tokens per call (default 2048) |
+| `SENTRY_DSN`, `HEALTH_DEEP_CHECK`, `LEADERBOARD_CACHE_TTL_SECONDS` | no | Error tracking (off unset), deep `/ready` checks, leaderboard cache TTL (default 30s) |
+| `NOTIFICATION_EMAIL_PROVIDER` / `NOTIFICATION_PUSH_PROVIDER` | no | Provider names; no adapter implemented yet — unset keeps email/push in the outbox as `not_configured` |
 
 ### Firestore rules
 
@@ -201,7 +208,7 @@ require `Authorization: Bearer <Firebase ID token>`.
 
 | Area | Routes |
 |---|---|
-| Questions | `GET /questions/topics`, `POST /questions/generate-quiz`, `POST /questions/generate-explanation`, `POST /questions/chat`, `POST /questions/record-progress` |
+| Questions | `GET /questions/topics`, `POST /questions/generate-quiz`, `POST /questions/bank-quiz`, `POST /questions/quiz-submit`, `POST /questions/generate-explanation`, `POST /questions/chat`, `POST /questions/record-progress` |
 | Solutions / Examiner | `POST /solutions/solve-image`, `POST /examiner/check-attempt` (image upload) |
 | Mentor | `POST /mentor/ask` |
 | RAG features | `POST /rag/generate-mock-test`, `POST /rag/photo-solve`, `POST /rag/generate-flashcards` |
@@ -209,6 +216,8 @@ require `Authorization: Bearer <Firebase ID token>`.
 | Users / economy | `POST /users/session/sync`, `POST /users/update-coins`, `GET /users/store/catalog`, `POST /users/store/purchase`, `POST /users/profile/avatar`, `POST /users/mock/start`, `POST /users/mock/submit`, `POST /users/save-memory`, `GET /users/leaderboard`, `POST /users/update-streak` |
 | Battle | `POST /users/battle/matchmake`, `GET /users/battle/{battle_id}`, `POST /users/battle/{battle_id}/answer`, `POST /users/battle/{battle_id}/advance`, `POST /users/battle/{battle_id}/leave` |
 | Assessment | `POST /users/assessment/start`, `POST /users/assessment/submit`, `GET /users/assessment/history` |
+| Notifications | `GET /users/notifications`, `POST /users/notifications/{id}/read`, `GET`+`PUT /users/notification-preferences` |
+| Ops | `GET /health`, `GET /ready`, `GET /metrics` (token) |
 
 The old client-asserted `POST /users/mock-claim` is retired: it
 returns `410` and awards nothing. Use the mock start/submit flow.
@@ -245,5 +254,5 @@ returns `410` and awards nothing. Use the mock start/submit flow.
 
 ## License
 
-For educational purposes. JEE and NTA trademarks belong to the
+MIT — see [LICENSE](LICENSE). JEE and NTA trademarks belong to the
 National Testing Agency (NTA).

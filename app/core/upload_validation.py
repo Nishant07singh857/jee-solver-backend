@@ -22,6 +22,8 @@ tests) can tune them without a code change:
 import io
 import logging
 import os
+import struct
+import zlib
 
 from fastapi import HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
@@ -33,7 +35,9 @@ DEFAULT_MAX_IMAGE_PIXELS = 25_000_000
 _CHUNK_SIZE = 64 * 1024
 
 # Formats the Gemini vision endpoints accept and Pillow can verify.
-ALLOWED_IMAGE_FORMATS = frozenset({"JPEG", "PNG", "WEBP", "GIF", "BMP"})
+# BMP/GIF dropped (sweep M16): product promise is photo
+# uploads (JPEG/PNG/WebP); GIF/BMP only widened decode surface.
+ALLOWED_IMAGE_FORMATS = frozenset({"JPEG", "PNG", "WEBP"})
 
 
 def max_upload_bytes() -> int:
@@ -100,7 +104,16 @@ async def read_validated_image(file: UploadFile) -> Image.Image:
         raise HTTPException(status_code=400, detail="No image file was provided.")
 
     data = b"".join(chunks)
-    Image.MAX_IMAGE_PIXELS = max_image_pixels()
+    # Decode/verify/rebuild is synchronous CPU work: run it in the
+    # threadpool so it cannot stall the event loop (M16). No global
+    # Image.MAX_IMAGE_PIXELS mutation (race-prone): the explicit
+    # width*height checks below enforce the pixel cap.
+    from fastapi.concurrency import run_in_threadpool
+
+    return await run_in_threadpool(_decode_validated, data)
+
+
+def _decode_validated(data: bytes) -> Image.Image:
     try:
         # First pass: verify structure/integrity without trusting the
         # client-supplied content type or filename.
@@ -110,7 +123,7 @@ async def read_validated_image(file: UploadFile) -> Image.Image:
             if detected_format not in ALLOWED_IMAGE_FORMATS:
                 raise HTTPException(
                     status_code=400,
-                    detail="Unsupported image format. Please upload a JPEG, PNG, WebP, GIF or BMP image.",
+                    detail="Unsupported image format. Please upload a JPEG, PNG or WebP image.",
                 )
             if width <= 0 or height <= 0 or width * height > max_image_pixels():
                 raise HTTPException(
@@ -143,7 +156,20 @@ async def read_validated_image(file: UploadFile) -> Image.Image:
             status_code=400,
             detail="Image dimensions are too large.",
         )
-    except (UnidentifiedImageError, OSError, ValueError):
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        # Pillow's PNG plugin raises SyntaxError on a bad chunk CRC
+        # ("broken PNG file (bad header checksum in b'IDAT')") from
+        # verify(); other plugins surface truncated/corrupt payloads
+        # as EOFError / struct.error / zlib.error. All of these are
+        # a bad upload (400), never a server error (500).
+        SyntaxError,
+        EOFError,
+        struct.error,
+        zlib.error,
+    ):
         raise HTTPException(
             status_code=400,
             detail="File provided is not a valid image.",

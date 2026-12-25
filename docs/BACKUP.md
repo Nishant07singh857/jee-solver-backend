@@ -8,9 +8,11 @@ bucket name or credential is stored in this repo — fill in the
 
 Collections the backend uses (all in the default Firestore
 database): `users`, `questions`, `userProgress`, `userBookmarks`,
-`quizResults` (frontend-written), `battles`, `battlePrivate`
-(server-only answer keys), `coinAwards`, `mockAttempts`,
-`assessmentAttempts`, `notifications`. A full-database export
+`quizResults` (server-written), `mistakeBank`, `quizSessions`,
+`progressRecords`, `battles`, `battlePrivate` (server-only answer
+keys), `coinAwards`, `storePurchases`, `mockAttempts`,
+`assessmentAttempts`, `matchmakingClaims`, `assessmentClaims`,
+`notifications`. A full-database export
 covers all of them; do not export a subset unless you mean to.
 
 ## What to enable first (owner console, one-time)
