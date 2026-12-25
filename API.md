@@ -67,7 +67,33 @@ fails if a live route is missing from it.
 | GET | `/` | none | — | — | `{message}` | — |
 | GET | `/api/v1/health` | none | — | — | `{status:"ok", message}` liveness, no external calls | — |
 | GET | `/api/v1/ready` | none | — | — | `{status:"ready", checks:{config:"ok"}}`; with `HEALTH_DEEP_CHECK=true` also firestore/redis/aiKeyConfigured check names only | 503 `{status:"not_ready", checks}` when a deep check fails |
-| GET | `/api/v1/metrics` | token (operator) | read | — | `{status:"ok", metrics:{requests, byStatusClass, byMethod, rateLimited, meanLatencyMs, p95LatencyMs, uptimeSeconds, cache:{entries,hits,misses}}}` aggregate-only, per-instance; requires an `admin` claim or `METRICS_ALLOWED_UIDS` | 401, 403 not operator, 429 |
+| GET | `/api/v1/metrics` | token (operator) | read | — | `{status:"ok", metrics:{requests, byStatusClass, byMethod, rateLimited, meanLatencyMs, p95LatencyMs, uptimeSeconds, cache:{entries,hits,misses}}}` aggregate-only, per-instance; requires an `admin` claim or uid in `ADMIN_ALLOWED_UIDS`/`METRICS_ALLOWED_UIDS` (the shared admin gate) | 401, 403 not operator, 429 |
+| POST | `/api/v1/auth/logout` | token | write | — | `{success:true, revoked:true}` — revokes the caller's Firebase refresh tokens server-side, so every ID token issued before now (all devices) stops verifying immediately (`check_revoked` is on). Call this **before** client `signOut`, while the token still verifies | 401, 429, 503 revocation failed (never claims success it did not achieve) |
+
+## Admin panel (`/api/v1/admin`, operator-only)
+
+One shared gate for every route below and for `/api/v1/metrics`:
+the verified token carries the `admin` custom claim exactly `true`
+(set only by the owner via `scripts/set_admin_claim.py`, never by a
+client), or the token uid is listed in `ADMIN_ALLOWED_UIDS` or
+`METRICS_ALLOWED_UIDS` (comma-separated env). No token → 401,
+signed-in student → 403. There is no admin UI in the frontend yet;
+this is the API an admin panel drives. Grant/remove the claim with:
+
+```bash
+python scripts/set_admin_claim.py --email owner@example.com
+python scripts/set_admin_claim.py --uid <firebase-uid> --remove
+# add --revoke-sessions to force re-login so it applies immediately;
+# otherwise it lands on the user's next token refresh (~1h max)
+```
+
+| Method | Path | Auth | Bucket | Input | Output | Errors |
+|---|---|---|---|---|---|---|
+| GET | `/api/v1/admin/overview` | token (admin) | read | — | `{success, counts:{users, questions, questionsPendingReview, quizResults, battles, mockAttempts, assessmentAttempts, notifications}, unavailable:[keys whose count could not be read — omitted from counts, never faked], generatedAtEpoch}` real Firestore counts (count aggregation) | 401, 403 not admin, 429, 503 Firestore unavailable |
+| GET | `/api/v1/admin/questions/review` | token (admin) | read | query `limit?=50 (1–100)` | `{success, questions:[{id,subject,topic,difficulty,question,options,answer_index,correctAnswer,hint,explanation,source,reviewStatus,generatedAtEpoch,createdAt}], count, limit}` — the quarantined AI pool (`reviewStatus="pending_review"`), answer key included for the reviewer | 401, 403, 422, 429, 503 |
+| POST | `/api/v1/admin/questions/{question_id}/approve` | token (admin) | write | path question id | `{success, id, reviewStatus:"approved", previousReviewStatus, alreadyInStatus, reviewedBy, reviewedAtEpoch}` — flips the doc's `reviewStatus` (pool reader then serves it) and stamps audit `reviewedBy`/`reviewedAt`/`reviewedAtEpoch` | 401, 403, 404 unknown question, 429, 503 |
+| POST | `/api/v1/admin/questions/{question_id}/reject` | token (admin) | write | path question id | same shape with `reviewStatus:"rejected"` — row stays quarantined, never served | 401, 403, 404, 429, 503 |
+| GET | `/api/v1/admin/users` | token (admin) | read | query `limit?=50 (1–100)`, `offset?=0 (0–5000)` | `{success, users:[{uid,displayName,email\|null,jeeCoins,streak,createdAt}], count, limit, offset, hasMore}` — non-sensitive projection only (no memory/unlocks/preferences); email/createdAt are `null` when the user doc does not carry them | 401, 403, 422, 429, 503 |
 
 ## Questions & AI tutor (`/api/v1/questions`)
 

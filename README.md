@@ -154,6 +154,32 @@ python scripts/migrate_legacy_coins.py --apply   # actually merge
 
 It is idempotent and uses the same env credentials as the API.
 
+### Admin panel API + granting admin
+
+`GET /api/v1/admin/overview`, `GET /api/v1/admin/questions/review`,
+`POST /api/v1/admin/questions/{id}/approve|reject` and
+`GET /api/v1/admin/users` are the operator surface (real counts,
+the quarantined AI-question review queue with approve/reject +
+audit fields, and a bounded non-sensitive user list; see
+[API.md](API.md)). There is no admin UI in the frontend yet.
+Access needs the `admin` custom claim on the verified token, or a
+uid listed in `ADMIN_ALLOWED_UIDS` / `METRICS_ALLOWED_UIDS` — the
+same gate as `GET /api/v1/metrics`. A signed-in student gets 403.
+
+Grant or remove the claim (owner only, env credentials like the
+API; existing claims are preserved, no secret is printed):
+
+```bash
+python scripts/set_admin_claim.py --email owner@example.com
+python scripts/set_admin_claim.py --uid <firebase-uid> --remove
+```
+
+The claim applies on the user's next token refresh (re-login, or
+within ~1h); add `--revoke-sessions` to force re-login everywhere
+immediately. Separately, `POST /api/v1/auth/logout` revokes the
+caller's own refresh tokens server-side, so a copied token dies at
+logout instead of living until expiry.
+
 ## Tests
 
 ```bash
@@ -217,7 +243,9 @@ require `Authorization: Bearer <Firebase ID token>`.
 | Battle | `POST /users/battle/matchmake`, `GET /users/battle/{battle_id}`, `POST /users/battle/{battle_id}/answer`, `POST /users/battle/{battle_id}/advance`, `POST /users/battle/{battle_id}/leave` |
 | Assessment | `POST /users/assessment/start`, `POST /users/assessment/submit`, `GET /users/assessment/history` |
 | Notifications | `GET /users/notifications`, `POST /users/notifications/{id}/read`, `GET`+`PUT /users/notification-preferences` |
-| Ops | `GET /health`, `GET /ready`, `GET /metrics` (token) |
+| Ops | `GET /health`, `GET /ready`, `GET /metrics` (operator) |
+| Admin | `GET /admin/overview`, `GET /admin/questions/review`, `POST /admin/questions/{id}/approve`, `POST /admin/questions/{id}/reject`, `GET /admin/users` (admin claim / allowlist) |
+| Auth | `POST /auth/logout` (revokes own refresh tokens server-side) |
 
 The old client-asserted `POST /users/mock-claim` is retired: it
 returns `410` and awards nothing. Use the mock start/submit flow.

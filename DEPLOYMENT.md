@@ -80,7 +80,7 @@ Admin credential has full database access.
 | `AUTH_CHECK_REVOKED` | no (default true) | no | runtime env | revoked/disabled tokens rejected immediately |
 | `TRUSTED_PROXY_HOPS` | no (default 1) | no | runtime env | only with `TRUST_PROXY_HEADERS=true` |
 | `READY_CACHE_SECONDS` | no (default 30) | no | runtime env | deep-ready result cache |
-| `METRICS_ALLOWED_UIDS` | no | no | runtime env | operator uids for `/api/v1/metrics` (or admin claim) |
+| `ADMIN_ALLOWED_UIDS` / `METRICS_ALLOWED_UIDS` | no | no | runtime env | operator uids for `/api/v1/admin/*` + `/api/v1/metrics` (one shared gate; or grant the `admin` claim via `scripts/set_admin_claim.py`) |
 | `GEMINI_MODEL` / `EMBEDDING_MODEL_REVISION` | no | no | runtime env | model override / RAG embedding pin |
 
 Startup validates the environment and fails fast with variable

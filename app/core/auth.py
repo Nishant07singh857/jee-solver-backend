@@ -113,6 +113,54 @@ def get_current_user(
     return decoded
 
 
+def _allowed_admin_uids() -> set:
+    """Operator uids from the environment (comma-separated).
+
+    ``ADMIN_ALLOWED_UIDS`` is the admin-panel list;
+    ``METRICS_ALLOWED_UIDS`` is the older metrics-only list. Both are
+    honoured by the one shared gate below so an operator configured
+    for metrics before the admin panel existed keeps working, and
+    there is exactly one place that decides who is an admin.
+    """
+    allowed = set()
+    for name in ("ADMIN_ALLOWED_UIDS", "METRICS_ALLOWED_UIDS"):
+        allowed.update(
+            uid.strip()
+            for uid in os.getenv(name, "").split(",")
+            if uid.strip()
+        )
+    return allowed
+
+
+def is_admin_user(current_user: dict) -> bool:
+    """True iff the verified token carries admin rights.
+
+    Either the ``admin`` custom claim is exactly ``True`` (set only
+    via the Firebase Admin SDK -- see scripts/set_admin_claim.py; a
+    client can never mint it, and ``admin: "true"``/``1`` do not
+    count) or the token uid is on the operator env allowlist.
+    """
+    if current_user.get("admin") is True:
+        return True
+    uid = current_user.get("uid")
+    return bool(uid) and uid in _allowed_admin_uids()
+
+
+def require_admin(
+    current_user: dict, detail: str = "Admin access required."
+) -> dict:
+    """Return ``current_user`` if admin, else raise 403.
+
+    Callers must already have authenticated the caller (the usual
+    ``enforce_*_rate_limit`` dependency, which wraps
+    :func:`get_current_user`): no token is a 401 there, a signed-in
+    non-admin is a 403 here.
+    """
+    if not is_admin_user(current_user):
+        raise HTTPException(status_code=403, detail=detail)
+    return current_user
+
+
 def require_same_uid(current_user: dict, claimed_uid: Optional[str]) -> str:
     """Return the token uid, rejecting a mismatched client-supplied uid.
 

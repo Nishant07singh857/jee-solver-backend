@@ -686,9 +686,11 @@ def enrich_and_save_questions(questions: List[Dict[str, Any]]):
     hash, and a deterministic id derived from that hash -- the same
     question generated twice maps to the same document instead of
     duplicating. An already-approved row is never downgraded.
-    Approval is an owner/admin action (set reviewStatus="approved"
-    after review); until then the question serves only the session
-    that generated it.
+    Approval is an owner/admin action via the admin panel API
+    (GET /api/v1/admin/questions/review, then POST
+    /api/v1/admin/questions/{id}/approve|reject, which flips
+    reviewStatus and stamps the audit fields); until then the
+    question serves only the session that generated it.
     """
     client = _get_db()
     if not client:
