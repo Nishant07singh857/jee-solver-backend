@@ -117,7 +117,7 @@ Firebase credentials are missing or invalid (fail-closed).
 | `LOG_LEVEL` | no | `DEBUG`/`INFO` (default)/`WARNING`/`ERROR`/`CRITICAL` |
 | `WRITE_RATE_LIMIT_MAX_REQUESTS` / `WRITE_RATE_LIMIT_WINDOW_SECONDS` | no | Per-user write budget (defaults 120 per 60s) |
 | `READ_RATE_LIMIT_MAX_REQUESTS` / `READ_RATE_LIMIT_WINDOW_SECONDS` | no | Per-user expensive-read budget (defaults 300 per 60s) |
-| `GEMINI_TIMEOUT_SECONDS` | no | Gemini call timeout (default 60) |
+| `GEMINI_TIMEOUT_SECONDS` | no | Gemini call timeout (default 25) |
 | `MAX_REQUEST_BODY_BYTES` | no | Overall request body cap (JSON bodies are additionally capped at 256 KB) |
 | `FAISS_INDEX_PATH` | no | Path to a FAISS index **you built and trust** (loading uses pickle deserialisation). Unset = RAG off |
 | `EXPLANATION_RATE_LIMIT_MAX_REQUESTS` / `_WINDOW_SECONDS` | no | Explanation bucket, separate from shared LLM budget (defaults 90 per 600s) |

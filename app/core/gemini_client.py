@@ -12,9 +12,11 @@ Note: ``questions.py`` still talks to Gemini/Groq over plain HTTPS
 is unchanged.
 
 P3 re-audit hardening: every call carries a timeout
-(``GEMINI_TIMEOUT_SECONDS``, default 60) and an output-token cap, and
-oversized prompts are refused before they reach the provider, so a
-single request cannot hang a worker or run up unbounded cost.
+(``GEMINI_TIMEOUT_SECONDS``, default 25 -- inside the frontend's 30s
+request timeout, so a slow provider answers 502/504 instead of the
+client giving up first) and an output-token cap, and oversized
+prompts are refused before they reach the provider, so a single
+request cannot hang a worker or run up unbounded cost.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ logger = logging.getLogger(__name__)
 GEMINI_MODEL = "gemini-2.5-flash"
 MAX_PROMPT_CHARS = 100_000
 MAX_OUTPUT_TOKENS = 4096
-DEFAULT_TIMEOUT_SECONDS = 60
+DEFAULT_TIMEOUT_SECONDS = 25
 
 # One SDK client per API key, reused across calls (sweep M17: a new
 # client per call leaked connections and paid setup every time).
@@ -78,12 +80,15 @@ class GeminiNotConfigured(RuntimeError):
     """GEMINI_API_KEY is missing; callers map this to their 5xx."""
 
 
-def generate_text(contents) -> str:
+def generate_text(contents, timeout_seconds=None) -> str:
     """Generate text from a prompt string or [prompt, PIL image] list.
 
     Raises GeminiNotConfigured when no API key is set. Any SDK/network
     error propagates to the caller, which already maps failures to a
     generic client-facing message (internal detail stays in logs).
+    ``timeout_seconds`` overrides the env/default timeout for this
+    call only (callers sharing one deadline across sequential calls
+    pass the time remaining).
     """
     # Prompt cap applies to every shape (M17): a bare string and a
     # [prompt, image] list alike.
@@ -98,15 +103,17 @@ def generate_text(contents) -> str:
     if not api_key:
         logger.error("GEMINI_API_KEY is not configured")
         raise GeminiNotConfigured("GEMINI_API_KEY is not configured")
-    try:
-        timeout_seconds = int(
-            os.getenv("GEMINI_TIMEOUT_SECONDS", "")
-            or DEFAULT_TIMEOUT_SECONDS
-        )
-        if timeout_seconds <= 0:
+    if timeout_seconds is None:
+        try:
+            timeout_seconds = int(
+                os.getenv("GEMINI_TIMEOUT_SECONDS", "")
+                or DEFAULT_TIMEOUT_SECONDS
+            )
+            if timeout_seconds <= 0:
+                timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+        except ValueError:
             timeout_seconds = DEFAULT_TIMEOUT_SECONDS
-    except ValueError:
-        timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+    timeout_ms = max(1, int(float(timeout_seconds) * 1000))
     client = _get_client(api_key)
     response = client.models.generate_content(
         model=_model_name(),
@@ -114,7 +121,7 @@ def generate_text(contents) -> str:
         config=types.GenerateContentConfig(
             max_output_tokens=_output_token_cap(),
             http_options=types.HttpOptions(
-                timeout=timeout_seconds * 1000  # SDK expects ms
+                timeout=timeout_ms  # SDK expects ms
             ),
         ),
     )

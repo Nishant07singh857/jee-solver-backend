@@ -22,6 +22,8 @@ tests) can tune them without a code change:
 import io
 import logging
 import os
+import struct
+import zlib
 
 from fastapi import HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
@@ -154,7 +156,20 @@ def _decode_validated(data: bytes) -> Image.Image:
             status_code=400,
             detail="Image dimensions are too large.",
         )
-    except (UnidentifiedImageError, OSError, ValueError):
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        # Pillow's PNG plugin raises SyntaxError on a bad chunk CRC
+        # ("broken PNG file (bad header checksum in b'IDAT')") from
+        # verify(); other plugins surface truncated/corrupt payloads
+        # as EOFError / struct.error / zlib.error. All of these are
+        # a bad upload (400), never a server error (500).
+        SyntaxError,
+        EOFError,
+        struct.error,
+        zlib.error,
+    ):
         raise HTTPException(
             status_code=400,
             detail="File provided is not a valid image.",

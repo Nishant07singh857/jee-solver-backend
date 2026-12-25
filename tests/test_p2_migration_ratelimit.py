@@ -330,7 +330,7 @@ def test_gemini_client_uses_google_genai_sdk(monkeypatch):
     assert call.kwargs["model"] == "gemini-2.5-flash"
     assert call.kwargs["contents"] == "prompt"
     assert call.kwargs["config"].max_output_tokens == 4096
-    assert call.kwargs["config"].http_options.timeout == 60_000
+    assert call.kwargs["config"].http_options.timeout == 25_000  # inside the frontend 30s timeout
 
 
 def test_gemini_client_missing_key_raises(monkeypatch):

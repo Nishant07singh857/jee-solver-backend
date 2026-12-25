@@ -70,7 +70,7 @@ Admin credential has full database access.
 | `WRITE_RATE_LIMIT_*` / `READ_RATE_LIMIT_*` | no (120/60s, 300/60s) | no | runtime env | same in both unless testing limits |
 | `MAX_IMAGE_UPLOAD_MB` / `MAX_IMAGE_UPLOAD_BYTES` / `MAX_IMAGE_PIXELS` | no (10 MB / — / 25 MP) | no | runtime env | same in both |
 | `MAX_REQUEST_BODY_BYTES` | no (12 MB; JSON capped 256 KB) | no | runtime env | same in both |
-| `GEMINI_TIMEOUT_SECONDS` | no (60) | no | runtime env | same in both |
+| `GEMINI_TIMEOUT_SECONDS` | no (25) | no | runtime env | same in both |
 | `FAISS_INDEX_PATH` | no (RAG off when unset) | no, but the index is trusted code-adjacent data (pickle) | runtime env + mounted index | only an index you built; never download one |
 | `EXPLANATION_RATE_LIMIT_*` | no (90/600s) | no | runtime env | same in both |
 | `UNAUTH_RATE_LIMIT_*`, `UNAUTH_TOKEN_REPLAY_LIMIT`, `TRUST_PROXY_HEADERS` | no (30/300s, 10, off) | no | runtime env | `TRUST_PROXY_HEADERS=true` only behind a trusted proxy (§5) |

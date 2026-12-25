@@ -95,12 +95,49 @@ def _validate_flashcards(raw, limit):
     return out
 
 
-def _generate(contents) -> str:
-    """Gemini call via the shared google-genai helper (P2)."""
+# Overall deadline for endpoints making sequential provider calls
+# (photo-solve: extract, then solve). Inside the frontend's 30s
+# request timeout, like questions._LLM_DEADLINE_SECONDS.
+_PROVIDER_DEADLINE_SECONDS = 25.0
+
+
+def _generate(contents, deadline=None) -> str:
+    """Gemini call via the shared google-genai helper (P2).
+
+    Provider/upstream failures are a 502 here (like mentor/ask), so
+    the endpoints' own generic ``except`` stays a 500 for genuinely
+    local faults (e.g. the mock-test Firestore session write). With
+    ``deadline`` (a monotonic timestamp) the call only gets the time
+    remaining and a late answer is a 504.
+    """
+    timeout_seconds = None
+    if deadline is not None:
+        timeout_seconds = deadline - time.monotonic()
+        if timeout_seconds <= 0:
+            raise HTTPException(
+                status_code=504, detail="AI timed out, please try again"
+            )
     try:
-        return generate_text(contents)
+        if timeout_seconds is None:
+            result = generate_text(contents)
+        else:
+            result = generate_text(
+                contents, timeout_seconds=timeout_seconds
+            )
     except GeminiNotConfigured:
         raise HTTPException(status_code=503, detail="AI service is unavailable.")
+    except Exception:
+        logger.exception("AI provider call failed")
+        raise HTTPException(
+            status_code=502,
+            detail="AI service is unavailable right now. Please try again.",
+        ) from None
+    if deadline is not None and time.monotonic() > deadline:
+        logger.error("AI provider answered after the deadline")
+        raise HTTPException(
+            status_code=504, detail="AI timed out, please try again"
+        )
+    return result
 
 
 def _extract_json_array(raw_text: str) -> str:
@@ -269,6 +306,10 @@ async def photo_solve(file: UploadFile = File(...), current_user: dict = Depends
 
 
 def _photo_solve_sync(image):
+    # One deadline across both provider calls (extract + solve):
+    # two per-call timeouts back to back would outlive the
+    # frontend's 30s request timeout.
+    deadline = time.monotonic() + _PROVIDER_DEADLINE_SECONDS
     try:
         # Step 2: Extract the question text from the photo using Gemini Vision
         extract_prompt = (
@@ -279,7 +320,9 @@ def _photo_solve_sync(image):
         # Cap model-extracted text before it enters the next prompt:
         # image-borne text is untrusted input (prompt injection via
         # a photo of instructions is a real chain).
-        extracted_question = _generate([extract_prompt, image]).strip()[:2000]
+        extracted_question = _generate(
+            [extract_prompt, image], deadline=deadline
+        ).strip()[:2000]
         if not extracted_question:
             # No readable question: stop here instead of burning a
             # second AI call on an empty prompt (M18).
@@ -321,7 +364,7 @@ Format your response in clean sections:
 **Final Answer:** [answer]
 {'**NCERT Reference:** [chapter name from the reference above]' if ncert_context else ''}"""
 
-        solution_text = _generate(solve_prompt)
+        solution_text = _generate(solve_prompt, deadline=deadline)
 
         return {
             "success": True,

@@ -192,18 +192,22 @@ SESSION.headers.update({"Content-Type": "application/json"})
 SESSION.mount(
     "https://",
     HTTPAdapter(
-        # LLM POSTs are not idempotent (a retry can double-bill) and
-        # retrying 429s makes rate limiting worse: one retry, only on
-        # transient gateway errors.
-        max_retries=Retry(
-            total=1,
-            backoff_factor=0.5,
-            status_forcelist=[502, 503, 504],
-            allowed_methods={"POST", "GET"},
-            raise_on_status=False,
-        )
+        # No transport-level retry: LLM POSTs are not idempotent (a
+        # retry can double-bill), and a urllib3 retry restarts the
+        # per-attempt timeout clock, which is how one request used to
+        # hang for minutes (retry x Groq-then-Gemini fallback x the
+        # generate-quiz attempt loop). The one bounded retry is the
+        # Groq -> Gemini fallback in _llm_call, inside a single
+        # overall deadline.
+        max_retries=Retry(total=0, raise_on_status=False)
     ),
 )
+
+# Overall server-side deadline for one LLM request, across providers
+# and (in generate-quiz) across generation attempts. The frontend
+# gives up at 30s, so the server must answer 502/504 by ~25s rather
+# than holding the request (and the worker) past the client's abort.
+_LLM_DEADLINE_SECONDS = 25.0
 
 def _prompt(subject: str, topic: Optional[str], count: int) -> str:
     topic_line = (
@@ -259,15 +263,42 @@ def _max_output_tokens(floor: int = 0) -> int:
     return max(128, min(max(configured, floor), 8192))
 
 
-def _llm_call(prompt: str, timeout_sec: int = 90, force_json: bool = False,
+def _llm_call(prompt: str, timeout_sec: float = _LLM_DEADLINE_SECONDS,
+              force_json: bool = False,
               min_output_tokens: int = 0) -> dict:
-    timeout_sec = max(5, min(int(timeout_sec), 120))
+    """One LLM call under a single overall deadline.
+
+    ``timeout_sec`` is a budget for the whole call (Groq attempt +
+    Gemini fallback together), hard-capped at
+    ``_LLM_DEADLINE_SECONDS``: each provider only ever gets the time
+    remaining, a provider timeout is a 504 with NO fallback attempt
+    (falling back after a full timeout is what hung requests past
+    120s), and a response that lands after the deadline is a 504,
+    not a late success the client has already given up on.
+    """
+    try:
+        requested = float(timeout_sec)
+    except (TypeError, ValueError):
+        requested = _LLM_DEADLINE_SECONDS
+    if requested != requested:  # NaN: fall back to the deadline.
+        requested = _LLM_DEADLINE_SECONDS
+    budget = min(requested, _LLM_DEADLINE_SECONDS)
+    deadline = time.monotonic() + budget
+
+    def remaining() -> float:
+        return deadline - time.monotonic()
+
+    def timed_out() -> HTTPException:
+        return HTTPException(
+            status_code=504, detail="AI timed out, please try again"
+        )
+
     groq_key = os.getenv("GROQ_API_KEY")
     # Deterministic routing (sweep M6): Groq first when configured,
     # Gemini fallback on failure. The old 50/50 coin flip made cost,
     # latency and answer quality vary run to run for no benefit.
     use_groq = bool(groq_key)
-    
+
     if use_groq:
         try:
             url = "https://api.groq.com/openai/v1/chat/completions"
@@ -281,33 +312,61 @@ def _llm_call(prompt: str, timeout_sec: int = 90, force_json: bool = False,
             if force_json:
                 payload["response_format"] = {"type": "json_object"}
                 payload["messages"].insert(0, {"role": "system", "content": "You are a JSON generating API. Always return a valid JSON object/array."})
-            
-            resp = SESSION.post(url, headers=headers, json=payload, timeout=timeout_sec)
+
+            if remaining() <= 0:
+                raise timed_out()
+            resp = SESSION.post(url, headers=headers, json=payload, timeout=remaining())
             resp.raise_for_status()
-            return {"provider": "groq", "data": resp.json()}
+            data = resp.json()
+        except HTTPException:
+            raise
+        except requests.exceptions.Timeout:
+            # No Gemini fallback after a timeout: the budget is spent.
+            logger.error("Groq timeout")
+            raise timed_out() from None
         except Exception as e:
+            if remaining() <= 0:
+                logger.error("Groq failed after deadline (%s)", type(e).__name__)
+                raise timed_out() from None
             logger.error("Groq failed (%s), falling back to Gemini", type(e).__name__)
-            # Fallback to Gemini
+            # Fallback to Gemini, with only the remaining budget.
             pass
+        else:
+            if remaining() <= 0:
+                logger.error("Groq answered after the deadline")
+                raise timed_out()
+            return {"provider": "groq", "data": data}
 
     # Gemini (Primary or Fallback). Key header mein jaati hai, URL query
     # mein nahi — query string logs/proxies mein leak ho sakti hai.
     try:
+        if remaining() <= 0:
+            raise timed_out()
         resp = SESSION.post(
             GEMINI_MODEL_URL,
             headers={"x-goog-api-key": _get_key()},
             json={"contents": [{"parts": [{"text": prompt}]}],
                       "generationConfig": {"maxOutputTokens": _max_output_tokens(min_output_tokens)}},
-            timeout=timeout_sec,
+            timeout=remaining(),
         )
         resp.raise_for_status()
-        return {"provider": "gemini", "data": resp.json()}
+        data = resp.json()
+    except HTTPException:
+        raise
     except requests.exceptions.Timeout:
         logger.error("Gemini timeout")
-        raise HTTPException(status_code=504, detail="AI timed out, please try again")
+        raise timed_out() from None
     except requests.exceptions.RequestException as e:
         logger.error("Gemini connection error: %s", type(e).__name__)
-        raise HTTPException(status_code=502, detail="AI connection error. Please try again.")
+        raise HTTPException(status_code=502, detail="AI connection error. Please try again.") from None
+    except ValueError:
+        # Provider returned a non-JSON body: upstream fault, 502.
+        logger.error("Gemini returned a non-JSON response")
+        raise HTTPException(status_code=502, detail="AI returned an invalid response. Please try again.") from None
+    if remaining() <= 0:
+        logger.error("Gemini answered after the deadline")
+        raise timed_out()
+    return {"provider": "gemini", "data": data}
 
 def _extract_text(ai_resp: dict) -> str:
     provider = ai_resp.get("provider", "gemini")
@@ -748,6 +807,11 @@ def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, curre
     target = 5 if mode == "quick" else 30 if mode == "full" else 10
     batch = 10
     out: List[Dict[str, Any]] = []
+    # One overall deadline for the whole request (pool fetch +
+    # every generation attempt): three attempts at a per-call
+    # timeout each is how this used to hang past the frontend's
+    # 30s abort. Attempts only get the time remaining.
+    request_deadline = time.monotonic() + _LLM_DEADLINE_SECONDS
 
     client = _get_db()
     if client is None:
@@ -816,11 +880,20 @@ def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, curre
         generated: List[Dict[str, Any]] = []
         attempts = 0
         while len(out) < target and attempts < MAX_GENERATION_ATTEMPTS:
+            remaining = request_deadline - time.monotonic()
+            if remaining <= 0:
+                if out:
+                    break  # Serve the partial quiz we already have.
+                raise HTTPException(
+                    status_code=504,
+                    detail="AI timed out, please try again",
+                )
             attempts += 1
             need = min(batch, target - len(out))
             prompt = _prompt(subject, prompt_topic, need)
             try:
-                ai_resp = _llm_call(prompt, force_json=True,
+                ai_resp = _llm_call(prompt, timeout_sec=remaining,
+                                    force_json=True,
                                     min_output_tokens=need * 700)
                 text = _extract_text(ai_resp)
                 items = _to_questions(text)
@@ -1019,7 +1092,8 @@ Format the text beautifully with clear paragraph breaks. Use standard unicode fo
     # Honest errors (sweep M8): AI failure is a 502/503/504 envelope,
     # not HTTP 200 with a fallback string that monitoring cannot see.
     # Prose answer: force_json would corrupt it (M6).
-    ai_resp = _llm_call(prompt, timeout_sec=120, force_json=False)
+    ai_resp = _llm_call(prompt, timeout_sec=_LLM_DEADLINE_SECONDS,
+                        force_json=False)
     text = _extract_text(ai_resp)
     if not text:
         raise HTTPException(
@@ -1576,7 +1650,7 @@ Do NOT say 'As an AI'. Be direct and helpful like a human tutor. The doubt/quest
 
     # Honest errors (M8): propagate 502/503/504 instead of a 200
     # fallback string.
-    ai_resp = _llm_call(prompt, timeout_sec=60)
+    ai_resp = _llm_call(prompt, timeout_sec=_LLM_DEADLINE_SECONDS)
     text = _extract_text(ai_resp)
     if not text:
         raise HTTPException(

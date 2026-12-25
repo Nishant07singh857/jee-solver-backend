@@ -40,8 +40,11 @@ async def solve_doubt_from_image(file: UploadFile = File(...), current_user: dic
     except GeminiNotConfigured:
         raise HTTPException(status_code=503, detail="AI service is unavailable.")
     except Exception:
+        # Upstream provider failure is a 502 (like mentor/ask), not a
+        # 500: the fault is the AI provider, not this server. Detail
+        # is generic; main.py's handler adds the clean envelope.
         logger.exception("AI image solver request failed")
         raise HTTPException(
-            status_code=500,
+            status_code=502,
             detail="AI solver is unavailable right now. Please try again later.",
-        )
+        ) from None

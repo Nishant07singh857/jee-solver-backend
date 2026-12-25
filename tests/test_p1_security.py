@@ -183,7 +183,8 @@ def test_upload_ai_error_does_not_leak(client):
             files={"file": ("q.png", _png_bytes(), "image/png")},
             headers=USER1,
         )
-    assert resp.status_code == 500
+    # Provider/upstream failure is a 502 (like mentor/ask), not 500.
+    assert resp.status_code == 502
     assert SECRET_MARKER not in resp.text
 
 
