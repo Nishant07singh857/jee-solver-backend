@@ -34,7 +34,7 @@ DEFAULT_MAX_UPLOAD_MB = 10
 DEFAULT_MAX_IMAGE_PIXELS = 25_000_000
 _CHUNK_SIZE = 64 * 1024
 
-# Formats the Gemini vision endpoints accept and Pillow can verify.
+# Formats the AI vision endpoints accept and Pillow can verify.
 # BMP/GIF dropped (sweep M16): product promise is photo
 # uploads (JPEG/PNG/WebP); GIF/BMP only widened decode surface.
 ALLOWED_IMAGE_FORMATS = frozenset({"JPEG", "PNG", "WEBP"})

@@ -31,17 +31,16 @@
 # without the ignore, pip-audit reports only Pillow CVE-2026-137940).
 # When Pillow ships a fix, bump the pin and drop the exception.
 #
-# P2: migrated off the deprecated google-generativeai SDK to
-# google-genai (app/core/gemini_client.py is the only SDK caller).
+# AI providers (Nemotron VL + Groq) are plain HTTPS via requests
+# (app/core/ai_client.py); no provider SDK is installed.
 # redis is the shared rate-limit store, used only when REDIS_URL
 # is set; without it the limiter falls back to in-memory and this
 # package is never imported.
 fastapi==0.133.0  # >=0.133 allows starlette>=1.3.1 (pip-audit fixes)
 uvicorn==0.35.0
 gunicorn==23.0.0  # Render start command runs gunicorn + UvicornWorker
-pydantic==2.14.4  # bumped for google-genai 3.x (needs newer pydantic)
+pydantic==2.14.4
 firebase-admin==7.1.0
-google-genai==3.12.0
 redis==8.2.1
 python-dotenv==1.2.2  # pip-audit PYSEC-2026-2270 fix
 python-multipart==0.0.31  # pip-audit fixes up to PYSEC-2026-3040

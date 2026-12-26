@@ -1,7 +1,7 @@
 """P1 backend-data tests: real analytics, record-progress, generate-quiz
 retry cap, input validation. All external services mocked in
 conftest.py (fake Firestore, fake tokens); LLM calls mocked here.
-No real Firebase/Gemini/Groq call is made.
+No real Firebase/Nemotron/Groq call is made.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -298,8 +298,8 @@ def test_generate_quiz_stops_after_retry_cap_on_bad_json(client):
 
     def always_bad_json(prompt, timeout_sec=180, force_json=False, min_output_tokens=0):
         calls["n"] += 1
-        return {"provider": "gemini", "data": {"candidates": [
-            {"content": {"parts": [{"text": "not json at all"}]}}]}}
+        return {"provider": "nemotron", "data": {"choices": [
+            {"message": {"content": "not json at all"}}]}}
 
     with mock.patch.object(questions, "_llm_call", side_effect=always_bad_json):
         resp = client.post(
@@ -318,8 +318,8 @@ def test_generate_quiz_succeeds_with_valid_json(client):
                 "answer_index": 0, "topic": "Optics",
                 "hint": "h", "explanation": "e"} for i in range(5)]
     import json as _json
-    fake = {"provider": "gemini", "data": {"candidates": [
-        {"content": {"parts": [{"text": _json.dumps(payload)}]}}]}}
+    fake = {"provider": "nemotron", "data": {"choices": [
+        {"message": {"content": _json.dumps(payload)}}]}}
     with mock.patch.object(questions, "_llm_call", return_value=fake) as llm:
         resp = client.post(
             "/api/v1/questions/generate-quiz",

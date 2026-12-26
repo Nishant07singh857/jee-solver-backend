@@ -16,7 +16,7 @@
 #   docker run --rm -p 8000:8000 \
 #     -e APP_ENV=production \
 #     -e FIREBASE_SERVICE_ACCOUNT_JSON='<service-account JSON>' \
-#     -e GEMINI_API_KEY=... -e GROQ_API_KEY=... \
+#     -e NVIDIA_API_KEY=... -e GROQ_API_KEY=... \
 #     -e ALLOWED_ORIGINS=https://app.example.com \
 #     -e REDIS_URL=rediss://<redis-host>:6379/0 \
 #     jee-solver-backend

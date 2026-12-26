@@ -27,10 +27,10 @@ U2 = auth_header(USER2_TOKEN)
 ADMIN = auth_header("admin-claim-token")
 
 RAW_PROVIDER = (
-    "400 API key not valid. Please pass a valid API key. "
-    "generativelanguage.googleapis.com"
+    "401 Invalid API key. Please pass a valid API key. "
+    "integrate.api.nvidia.com"
 )
-FAKE_KEY = "AIza" + "x" * 30
+FAKE_KEY = "nvapi-" + "x" * 30
 
 
 @pytest.fixture()
@@ -48,69 +48,77 @@ def admin_claim(monkeypatch):
     monkeypatch.delenv("METRICS_ALLOWED_UIDS", raising=False)
 
 
-class _ProviderError(Exception):
-    def __init__(self, message, code):
-        super().__init__(message)
-        self.code = code
+class _HttpErrResponse:
+    def __init__(self, status_code, text):
+        self.status_code = status_code
+        self.text = text
 
 
-def _gemini_client_raising(exc):
-    fake_client = mock.MagicMock()
-    fake_client.models.generate_content.side_effect = exc
-    return fake_client
+def _provider_http_error(status, text):
+    err = requests.exceptions.HTTPError(text)
+    err.response = _HttpErrResponse(status, text)
+    return err
 
 
-# ---------------- 1. provider error mapping (SDK path) ----------------
+def _post_raising(status, text):
+    def post(url, headers=None, json=None, timeout=None):
+        raise _provider_http_error(status, text)
+    return post
 
-def test_gemini_invalid_key_maps_to_not_configured(monkeypatch, caplog):
-    from app.core import gemini_client
 
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
-    exc = _ProviderError(f"{RAW_PROVIDER} key={FAKE_KEY}", 400)
+# ---------------- 1. provider error mapping ----------------
+
+def test_invalid_keys_map_to_not_configured(monkeypatch, caplog):
+    from app.core import ai_client
+
+    monkeypatch.setenv("NVIDIA_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_" + "y" * 30)
     with mock.patch.object(
-            gemini_client.genai, "Client",
-            return_value=_gemini_client_raising(exc)):
+            ai_client._SESSION, "post",
+            side_effect=_post_raising(
+                401, f"{RAW_PROVIDER} key={FAKE_KEY}")):
         with caplog.at_level(logging.ERROR):
-            with pytest.raises(gemini_client.GeminiNotConfigured):
-                gemini_client.generate_text("prompt")
+            with pytest.raises(ai_client.AINotConfigured):
+                ai_client.generate_text("prompt")
     # Raw detail is in the server log, the key value is not.
-    assert "API key not valid" in caplog.text
+    assert "Invalid API key" in caplog.text
     assert FAKE_KEY not in caplog.text
 
 
-def test_gemini_other_provider_error_maps_to_unavailable(monkeypatch):
-    from app.core import gemini_client
+def test_other_provider_error_maps_to_unavailable(monkeypatch):
+    from app.core import ai_client
 
-    monkeypatch.setenv("GEMINI_API_KEY", "test-placeholder")
-    exc = _ProviderError("503 model overloaded", 503)
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-placeholder")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     with mock.patch.object(
-            gemini_client.genai, "Client",
-            return_value=_gemini_client_raising(exc)):
-        with pytest.raises(gemini_client.GeminiUnavailable):
-            gemini_client.generate_text("prompt")
+            ai_client._SESSION, "post",
+            side_effect=_post_raising(503, "model overloaded")):
+        with pytest.raises(ai_client.AIUnavailable):
+            ai_client.generate_text("prompt")
 
 
-def test_gemini_plain_400_is_not_called_not_configured(monkeypatch):
+def test_plain_400_is_not_called_not_configured(monkeypatch):
     # A malformed-prompt 400 must not send the operator key-hunting.
-    from app.core import gemini_client
+    from app.core import ai_client
 
-    monkeypatch.setenv("GEMINI_API_KEY", "test-placeholder")
-    exc = _ProviderError("400 invalid argument: contents empty", 400)
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-placeholder")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     with mock.patch.object(
-            gemini_client.genai, "Client",
-            return_value=_gemini_client_raising(exc)):
-        with pytest.raises(gemini_client.GeminiUnavailable):
-            gemini_client.generate_text("prompt")
+            ai_client._SESSION, "post",
+            side_effect=_post_raising(
+                400, "invalid argument: contents empty")):
+        with pytest.raises(ai_client.AIUnavailable):
+            ai_client.generate_text("prompt")
 
 
 def test_mentor_invalid_key_clean_503_no_raw_leak(client, monkeypatch):
-    from app.core import gemini_client
+    from app.core import ai_client
 
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
-    exc = _ProviderError(RAW_PROVIDER, 400)
+    monkeypatch.setenv("NVIDIA_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_" + "y" * 30)
     with mock.patch.object(
-            gemini_client.genai, "Client",
-            return_value=_gemini_client_raising(exc)):
+            ai_client._SESSION, "post",
+            side_effect=_post_raising(401, RAW_PROVIDER)):
         resp = client.post(
             "/api/v1/mentor/ask",
             json={"query": "rotation samjhao"}, headers=U1)
@@ -118,14 +126,15 @@ def test_mentor_invalid_key_clean_503_no_raw_leak(client, monkeypatch):
     assert resp.json()["detail"] == (
         "AI service is not configured right now. "
         "Please try again later.")
-    assert "API key not valid" not in resp.text
-    assert "generativelanguage" not in resp.text
+    assert "Invalid API key" not in resp.text
+    assert "integrate.api.nvidia.com" not in resp.text
     assert FAKE_KEY not in resp.text
     assert "response" not in resp.json()  # no fabricated answer
 
 
 def test_flashcards_missing_key_clean_503(client, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     resp = client.post(
         "/api/v1/rag/generate-flashcards",
         json={"subject": "Physics", "topic": "Optics", "count": 3},
@@ -139,11 +148,11 @@ def test_flashcards_missing_key_clean_503(client, monkeypatch):
 
 def test_flashcards_provider_failure_clean_502(client):
     from app.api.v1.endpoints import rag_features
-    from app.core.gemini_client import GeminiUnavailable
+    from app.core.ai_client import AIUnavailable
 
     with mock.patch.object(
             rag_features, "generate_text",
-            side_effect=GeminiUnavailable(RAW_PROVIDER)):
+            side_effect=AIUnavailable(RAW_PROVIDER)):
         resp = client.post(
             "/api/v1/rag/generate-flashcards",
             json={"subject": "Physics", "topic": "Optics", "count": 3},
@@ -151,7 +160,7 @@ def test_flashcards_provider_failure_clean_502(client):
     assert resp.status_code == 502, resp.text
     assert resp.json()["detail"] == (
         "AI service is unavailable right now. Please try again later.")
-    assert "generativelanguage" not in resp.text
+    assert "integrate.api.nvidia.com" not in resp.text
 
 
 # ---------------- 1b. provider error mapping (HTTP path) ----------------
@@ -168,15 +177,15 @@ def _http_error(status, text):
     return err
 
 
-def test_llm_call_gemini_invalid_key_503_clean(monkeypatch, caplog):
+def test_llm_call_invalid_key_503_clean(monkeypatch, caplog):
     from app.api.v1.endpoints import questions
     from fastapi import HTTPException
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("NVIDIA_API_KEY", FAKE_KEY)
 
     def post(url, headers=None, json=None, timeout=None):
-        raise _http_error(400, RAW_PROVIDER + f" {FAKE_KEY}")
+        raise _http_error(401, RAW_PROVIDER + f" {FAKE_KEY}")
 
     with mock.patch.object(questions.SESSION, "post", side_effect=post):
         with caplog.at_level(logging.ERROR):
@@ -186,21 +195,21 @@ def test_llm_call_gemini_invalid_key_503_clean(monkeypatch, caplog):
     assert caught.value.detail == (
         "AI service is not configured right now. "
         "Please try again later.")
-    assert "API key not valid" in caplog.text
+    assert "Invalid API key" in caplog.text
     assert FAKE_KEY not in caplog.text
 
 
-def test_llm_call_groq_invalid_then_gemini_invalid_503(monkeypatch):
+def test_llm_call_nemotron_invalid_then_groq_invalid_503(monkeypatch):
     from app.api.v1.endpoints import questions
     from fastapi import HTTPException
 
     monkeypatch.setenv("GROQ_API_KEY", "gsk_" + "y" * 30)
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("NVIDIA_API_KEY", FAKE_KEY)
 
     def post(url, headers=None, json=None, timeout=None):
         if "groq" in url:
             raise _http_error(401, "Invalid API Key")
-        raise _http_error(400, RAW_PROVIDER)
+        raise _http_error(401, RAW_PROVIDER)
 
     with mock.patch.object(questions.SESSION, "post", side_effect=post):
         with pytest.raises(HTTPException) as caught:
@@ -209,15 +218,15 @@ def test_llm_call_groq_invalid_then_gemini_invalid_503(monkeypatch):
     assert "not configured" in caught.value.detail
 
 
-def test_llm_call_gemini_quota_502_unavailable(monkeypatch):
+def test_llm_call_quota_502_unavailable(monkeypatch):
     from app.api.v1.endpoints import questions
     from fastapi import HTTPException
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.setenv("GEMINI_API_KEY", "test-placeholder")
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-placeholder")
 
     def post(url, headers=None, json=None, timeout=None):
-        raise _http_error(429, "quota exceeded generativelanguage")
+        raise _http_error(429, "quota exceeded integrate.api.nvidia.com")
 
     with mock.patch.object(questions.SESSION, "post", side_effect=post):
         with pytest.raises(HTTPException) as caught:

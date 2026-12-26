@@ -6,7 +6,7 @@
 - ``auth.verify_id_token`` is mocked: only two known test tokens verify.
 - Firestore is an in-memory fake.
 - LLM calls are mocked per-test where needed; placeholder API keys only.
-No test makes a real Firebase/Gemini/Groq call.
+No test makes a real Firebase/Nemotron/Groq call.
 """
 
 import json
@@ -29,7 +29,7 @@ os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"] = json.dumps(
     }
 )
 os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
-os.environ["GEMINI_API_KEY"] = "test-placeholder-gemini-key"
+os.environ["NVIDIA_API_KEY"] = "test-placeholder-nvidia-key"
 os.environ["GROQ_API_KEY"] = "test-placeholder-groq-key"
 os.environ.pop("LLM_RATE_LIMIT_MAX_REQUESTS", None)
 os.environ.pop("LLM_RATE_LIMIT_WINDOW_SECONDS", None)

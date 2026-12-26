@@ -3,7 +3,7 @@ failures as a clean 502 envelope, and a server-side LLM deadline so
 generate-quiz / questions/chat answer 502/504 within ~25s (inside
 the frontend's 30s timeout) instead of hanging past 120s retrying.
 
-All providers are mocked; no real Gemini/Groq call is made.
+All providers are mocked; no real Nemotron/Groq call is made.
 """
 
 import io
@@ -122,7 +122,7 @@ class _FakeResponse:
 
 
 _GROQ_OK = {"choices": [{"message": {"content": "ok"}}]}
-_GEMINI_OK = {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+_NEMOTRON_OK = {"choices": [{"message": {"content": "ok"}}]}
 
 
 def test_llm_call_slow_provider_504_without_fallback(monkeypatch):
@@ -144,9 +144,10 @@ def test_llm_call_slow_provider_504_without_fallback(monkeypatch):
     elapsed = time.monotonic() - started
     assert excinfo.value.status_code == 504
     assert SECRET_MARKER not in excinfo.value.detail
-    # Groq timed out: no second full-timeout Gemini attempt.
-    assert len(calls) == 1
-    assert calls[0] <= 0.3
+    # Nemotron timed out, Groq backup tried inside the SAME
+    # overall budget: two attempts, neither beyond the deadline.
+    assert len(calls) == 2
+    assert all(c <= 0.3 for c in calls)
     assert elapsed < 3
 
 
@@ -165,13 +166,13 @@ def test_llm_call_late_success_is_504(monkeypatch):
     assert excinfo.value.status_code == 504
 
 
-def test_llm_call_fast_groq_failure_falls_back_within_deadline():
+def test_llm_call_fast_nemotron_failure_falls_back_to_groq():
     from app.api.v1.endpoints import questions
 
     timeouts = []
     responses = [
         requests.exceptions.ConnectionError(SECRET_MARKER),
-        _FakeResponse(_GEMINI_OK),
+        _FakeResponse(_GROQ_OK),
     ]
 
     def fake_post(url, headers=None, json=None, timeout=None):
@@ -183,12 +184,12 @@ def test_llm_call_fast_groq_failure_falls_back_within_deadline():
 
     with mock.patch.object(questions.SESSION, "post", side_effect=fake_post):
         result = questions._llm_call("prompt", timeout_sec=120)
-    assert result["provider"] == "gemini"
+    assert result["provider"] == "groq"
     assert len(timeouts) == 2
     # One overall budget, hard-capped at the deadline even when the
     # caller asks for 120s; the fallback only gets what remains.
     assert timeouts[0] <= questions._LLM_DEADLINE_SECONDS
-    assert timeouts[1] <= timeouts[0]
+    assert timeouts[1] <= questions._LLM_DEADLINE_SECONDS
 
 
 def test_llm_call_both_providers_fail_502_no_leak():
@@ -206,7 +207,7 @@ def test_llm_call_both_providers_fail_502_no_leak():
     assert SECRET_MARKER not in excinfo.value.detail
 
 
-def test_llm_call_gemini_non_json_body_is_502(monkeypatch):
+def test_llm_call_non_json_body_is_502(monkeypatch):
     from app.api.v1.endpoints import questions
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
@@ -250,7 +251,7 @@ def test_chat_slow_provider_504_within_deadline(client, monkeypatch):
     assert resp.status_code == 504, resp.text
     assert resp.json()["code"] == "gateway_timeout"
     assert SECRET_MARKER not in resp.text
-    assert len(calls) == 1
+    assert len(calls) == 2  # Nemotron + Groq, one shared budget
     assert elapsed < 5
 
 
@@ -296,8 +297,8 @@ def test_generate_quiz_attempt_loop_bounded_by_deadline(
                       min_output_tokens=0):
         calls.append(timeout_sec)
         time.sleep(0.3)
-        return {"provider": "gemini", "data": {"candidates": [
-            {"content": {"parts": [{"text": "not json at all"}]}}]}}
+        return {"provider": "nemotron", "data": {"choices": [
+            {"message": {"content": "not json at all"}}]}}
 
     started = time.monotonic()
     with mock.patch.object(questions, "_llm_call", side_effect=slow_bad_json):

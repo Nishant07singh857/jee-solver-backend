@@ -19,7 +19,7 @@ from app.core.cache import cache_stats
 from app.core.env_validation import validate_environment
 from app.core.error_tracking import init_error_tracking
 from app.core.firebase_init import init_firebase
-from app.core.gemini_client import (
+from app.core.ai_client import (
     AI_NOT_CONFIGURED_DETAIL,
     AI_UNAVAILABLE_DETAIL,
     sanitize_provider_detail,
@@ -499,7 +499,7 @@ app.add_middleware(SecurityMiddleware)
 
 
 # --- Generic error responses (P1, SEC-11) ------------------------------
-# Internal exception details (Firestore/Gemini/library errors) are logged
+# Internal exception details (Firestore/AI-provider/library errors) are logged
 # server-side only; clients always get a generic message. The
 # HTTPException handler also covers endpoints that still raise
 # ``HTTPException(detail=str(e))``: any 5xx detail is replaced with a
@@ -788,7 +788,7 @@ def readiness_check(request: Request):
             ok = False
     # AI key sirf maujoodgi: value kabhi response/log mein nahi.
     checks["aiKeyConfigured"] = (
-        "ok" if os.getenv("GEMINI_API_KEY", "").strip() else "missing"
+        "ok" if (os.getenv("NVIDIA_API_KEY", "").strip() or os.getenv("GROQ_API_KEY", "").strip()) else "missing"
     )
     body = {
         "status": "ready" if ok else "not_ready",

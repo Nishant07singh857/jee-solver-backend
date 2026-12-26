@@ -8,10 +8,10 @@ from typing import Optional
 
 from app.core.ai_memory import memory_prompt_block
 from app.core.auth import require_same_uid
-from app.core.gemini_client import (
+from app.core.ai_client import (
     AI_NOT_CONFIGURED_DETAIL,
     AI_UNAVAILABLE_DETAIL,
-    GeminiNotConfigured,
+    AINotConfigured,
     generate_text,
 )
 from app.core.rag import rag_context
@@ -40,9 +40,9 @@ class VoiceQuery(BaseModel):
         return value
 
 def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
-    """Blocking mentor work (Firestore + FAISS + Gemini SDK are sync).
+    """Blocking mentor work (Firestore + FAISS + AI provider calls are sync).
 
-    Runs in a threadpool via run_in_threadpool so one slow Gemini call
+    Runs in a threadpool via run_in_threadpool so one slow AI call
     cannot stall the whole event loop.
     """
     try:
@@ -105,7 +105,7 @@ def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
         return {"response": text.replace("*", "").replace("#", "")}
     except HTTPException:
         raise
-    except GeminiNotConfigured:
+    except AINotConfigured:
         raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
     except Exception:
         logger.exception("Mentor request failed")

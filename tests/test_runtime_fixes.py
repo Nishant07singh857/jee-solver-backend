@@ -77,8 +77,8 @@ def test_generate_quiz_llm_path_ids_not_null_no_key(client, db):
         "answer_index": 2, "topic": "Optics",
         "hint": "h", "explanation": "e",
     } for i in range(5)]
-    fake = {"provider": "gemini", "data": {"candidates": [
-        {"content": {"parts": [{"text": json.dumps(payload)}]}}]}}
+    fake = {"provider": "nemotron", "data": {"choices": [
+        {"message": {"content": json.dumps(payload)}}]}}
     with mock.patch.object(questions, "_llm_call", return_value=fake):
         body = _generate_quiz(client)
     assert all(q["id"] for q in body["questions"])

@@ -44,7 +44,7 @@ _POSITIVE_INT_VARS = {
     "UNAUTH_TOKEN_REPLAY_LIMIT": 100_000,
     "MAX_IMAGE_UPLOAD_BYTES": 100 * 1024 * 1024,
     "MAX_IMAGE_PIXELS": 200_000_000,
-    "GEMINI_TIMEOUT_SECONDS": 600,
+    "AI_TIMEOUT_SECONDS": 25,
     "MAX_REQUEST_BODY_BYTES": 100 * 1024 * 1024,
     "AI_MAX_OUTPUT_TOKENS": 8192,
 }
@@ -226,12 +226,14 @@ def validate_environment() -> str:
                 errors.append("READY_CACHE_SECONDS must be between 0 and 300")
         except ValueError:
             errors.append("READY_CACHE_SECONDS must be an integer")
-    gemini_model = os.getenv("GEMINI_MODEL", "").strip()
-    if gemini_model:
-        import re as _re
+    import re as _re
 
-        if not _re.fullmatch(r"[A-Za-z0-9._-]{1,100}", gemini_model):
-            errors.append("GEMINI_MODEL contains invalid characters")
+    for _model_var in ("NVIDIA_MODEL", "GROQ_MODEL", "GROQ_VISION_MODEL"):
+        _model_value = os.getenv(_model_var, "").strip()
+        if _model_value and not _re.fullmatch(
+            r"[A-Za-z0-9._/-]{1,120}", _model_value
+        ):
+            errors.append(f"{_model_var} contains invalid characters")
 
     if errors:
         raise EnvConfigError(
@@ -239,10 +241,13 @@ def validate_environment() -> str:
         )
 
     # Soft checks: warn, do not block startup.
-    if not os.getenv("GEMINI_API_KEY", "").strip():
+    if not (
+        os.getenv("NVIDIA_API_KEY", "").strip()
+        or os.getenv("GROQ_API_KEY", "").strip()
+    ):
         logger.warning(
-            "GEMINI_API_KEY is not set; AI endpoints will return 503 "
-            "until it is configured"
+            "Neither NVIDIA_API_KEY nor GROQ_API_KEY is set; AI "
+            "endpoints will return 503 until one is configured"
         )
     if production and not redis_url:
         logger.warning(

@@ -6,7 +6,7 @@ in the separate `jee-solver-frontend` repository.
 ## Setup
 
 Prerequisites: Python 3.12 (CI and the Docker image use 3.12), a
-Firebase project (Firestore + Auth), and API keys for Gemini (and
+Firebase project (Firestore + Auth), and API keys for NVIDIA Nemotron (and
 optionally Groq). Redis is optional locally.
 
 ```bash
@@ -41,7 +41,7 @@ CI (`.github/workflows/ci.yml`) runs these gates; run them locally
 first so the PR is green the first time:
 
 ```bash
-python -m pytest -q    # all tests mock Firebase/Gemini/Groq/Redis
+python -m pytest -q    # all tests mock Firebase/Nemotron/Groq/Redis
 pip-audit -r requirements.txt -r requirements-dev.txt \
   --ignore-vuln CVE-2026-137940   # Pillow: no fixed release yet
 ```

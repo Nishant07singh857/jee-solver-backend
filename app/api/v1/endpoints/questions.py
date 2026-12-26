@@ -1,4 +1,4 @@
-import hashlib, os, json, re, requests, logging, time, uuid
+import hashlib, os, json, re, logging, time, uuid
 from datetime import datetime, timezone
 from typing import Annotated, List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
@@ -12,14 +12,16 @@ from app.core.rate_limit import (
     enforce_write_rate_limit,
 )
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
-from app.core.gemini_client import (
+from app.core import ai_client
+from app.core.ai_client import (
     AI_NOT_CONFIGURED_DETAIL,
     AI_UNAVAILABLE_DETAIL,
-    is_invalid_key_error,
-    sanitize_provider_detail,
+    AINotConfigured,
+    AITimeout,
+    AIUnavailable,
+    chat_completion,
+    extract_text,
 )
 from app.services import mock_bank
 from app.services.quiz_session_cap import enforce_quiz_session_cap
@@ -49,7 +51,6 @@ except Exception as e:
 router = APIRouter(tags=["questions"])
 
 # ---------- Constants ----------
-GEMINI_MODEL_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
 NTA_SYLLABUS: Dict[str, List[str]] = {
     "Physics": [
         "Units and Measurements","Kinematics","Laws of Motion","Work Energy Power",
@@ -172,13 +173,6 @@ class QuizSubmitRequest(_StrictModel):
 
 
 # ---------- Helpers ----------
-def _get_key() -> str:
-    key = os.getenv("GEMINI_API_KEY")
-    if not key:
-        logger.error("GEMINI_API_KEY is not configured")
-        raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
-    return key
-
 def _get_db():
     """Firestore client, resolved lazily.
 
@@ -195,21 +189,9 @@ def _get_db():
             db = None
     return db
 
-SESSION = requests.Session()
-SESSION.headers.update({"Content-Type": "application/json"})
-SESSION.mount(
-    "https://",
-    HTTPAdapter(
-        # No transport-level retry: LLM POSTs are not idempotent (a
-        # retry can double-bill), and a urllib3 retry restarts the
-        # per-attempt timeout clock, which is how one request used to
-        # hang for minutes (retry x Groq-then-Gemini fallback x the
-        # generate-quiz attempt loop). The one bounded retry is the
-        # Groq -> Gemini fallback in _llm_call, inside a single
-        # overall deadline.
-        max_retries=Retry(total=0, raise_on_status=False)
-    ),
-)
+# Shared provider session (Nemotron -> Groq fallback lives in
+# app/core/ai_client.py, inside a single overall deadline).
+SESSION = ai_client._SESSION
 
 # Overall server-side deadline for one LLM request, across providers
 # and (in generate-quiz) across generation attempts. The frontend
@@ -276,155 +258,42 @@ def _llm_call(prompt: str, timeout_sec: float = _LLM_DEADLINE_SECONDS,
               min_output_tokens: int = 0) -> dict:
     """One LLM call under a single overall deadline.
 
-    ``timeout_sec`` is a budget for the whole call (Groq attempt +
-    Gemini fallback together), hard-capped at
-    ``_LLM_DEADLINE_SECONDS``: each provider only ever gets the time
-    remaining, a provider timeout is a 504 with NO fallback attempt
-    (falling back after a full timeout is what hung requests past
-    120s), and a response that lands after the deadline is a 504,
-    not a late success the client has already given up on.
+    Nemotron VL first, Groq backup (app/core/ai_client.py).
+    ``timeout_sec`` is a budget for the whole call across both
+    providers, hard-capped at ``_LLM_DEADLINE_SECONDS`` inside
+    ai_client. Provider failures map to clean HTTP errors: no /
+    rejected key -> 503 not-configured, deadline -> 504, anything
+    else -> 502 unavailable. Raw provider detail never reaches
+    the client.
     """
     try:
-        requested = float(timeout_sec)
+        budget = min(float(timeout_sec), _LLM_DEADLINE_SECONDS)
     except (TypeError, ValueError):
-        requested = _LLM_DEADLINE_SECONDS
-    if requested != requested:  # NaN: fall back to the deadline.
-        requested = _LLM_DEADLINE_SECONDS
-    budget = min(requested, _LLM_DEADLINE_SECONDS)
-    deadline = time.monotonic() + budget
-
-    def remaining() -> float:
-        return deadline - time.monotonic()
-
-    def timed_out() -> HTTPException:
-        return HTTPException(
-            status_code=504, detail="AI timed out, please try again"
-        )
-
-    groq_key = os.getenv("GROQ_API_KEY")
-    # Deterministic routing (sweep M6): Groq first when configured,
-    # Gemini fallback on failure. The old 50/50 coin flip made cost,
-    # latency and answer quality vary run to run for no benefit.
-    use_groq = bool(groq_key)
-
-    if use_groq:
-        try:
-            url = "https://api.groq.com/openai/v1/chat/completions"
-            headers = {"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"}
-            payload = {
-                "model": "llama-3.3-70b-versatile",
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.7,
-                "max_tokens": _max_output_tokens(min_output_tokens),
-            }
-            if force_json:
-                payload["response_format"] = {"type": "json_object"}
-                payload["messages"].insert(0, {"role": "system", "content": "You are a JSON generating API. Always return a valid JSON object/array."})
-
-            if remaining() <= 0:
-                raise timed_out()
-            resp = SESSION.post(url, headers=headers, json=payload, timeout=remaining())
-            resp.raise_for_status()
-            data = resp.json()
-        except HTTPException:
-            raise
-        except requests.exceptions.Timeout:
-            # No Gemini fallback after a timeout: the budget is spent.
-            logger.error("Groq timeout")
-            raise timed_out() from None
-        except Exception as e:
-            if remaining() <= 0:
-                logger.error("Groq failed after deadline (%s)", type(e).__name__)
-                raise timed_out() from None
-            # Raw provider detail -> server log only, sanitised
-            # (key value never logged, never sent to the client).
-            logger.error(
-                "Groq failed (%s): %s; falling back to Gemini",
-                type(e).__name__,
-                sanitize_provider_detail(
-                    getattr(getattr(e, "response", None), "text", "")
-                    or e,
-                    groq_key,
-                ),
-            )
-            # Fallback to Gemini, with only the remaining budget.
-            pass
-        else:
-            if remaining() <= 0:
-                logger.error("Groq answered after the deadline")
-                raise timed_out()
-            return {"provider": "groq", "data": data}
-
-    # Gemini (Primary or Fallback). Key header mein jaati hai, URL query
-    # mein nahi — query string logs/proxies mein leak ho sakti hai.
+        budget = _LLM_DEADLINE_SECONDS
     try:
-        if remaining() <= 0:
-            raise timed_out()
-        resp = SESSION.post(
-            GEMINI_MODEL_URL,
-            headers={"x-goog-api-key": _get_key()},
-            json={"contents": [{"parts": [{"text": prompt}]}],
-                      "generationConfig": {"maxOutputTokens": _max_output_tokens(min_output_tokens)}},
-            timeout=remaining(),
+        return chat_completion(
+            prompt,
+            timeout_seconds=budget,
+            force_json=force_json,
+            output_token_cap=_max_output_tokens(min_output_tokens),
         )
-        resp.raise_for_status()
-        data = resp.json()
-    except HTTPException:
-        raise
-    except requests.exceptions.Timeout:
-        logger.error("Gemini timeout")
-        raise timed_out() from None
-    except requests.exceptions.RequestException as e:
-        # Invalid key (400 API_KEY_INVALID / 401 / 403) is an
-        # operator config problem -> honest 503 "not configured".
-        # Everything else (quota 429, provider 5xx, network) -> 502
-        # "unavailable". Raw provider text stays in this log line,
-        # sanitised; the client only ever sees the clean detail.
-        logger.error(
-            "Gemini provider error (%s): %s",
-            type(e).__name__,
-            sanitize_provider_detail(
-                getattr(getattr(e, "response", None), "text", "") or e,
-                os.getenv("GEMINI_API_KEY"),
-            ),
-        )
-        if is_invalid_key_error(e):
-            raise HTTPException(
-                status_code=503, detail=AI_NOT_CONFIGURED_DETAIL
-            ) from None
+    except AINotConfigured:
+        raise HTTPException(
+            status_code=503, detail=AI_NOT_CONFIGURED_DETAIL
+        ) from None
+    except AITimeout:
+        raise HTTPException(
+            status_code=504, detail="AI timed out, please try again"
+        ) from None
+    except AIUnavailable:
         raise HTTPException(
             status_code=502, detail=AI_UNAVAILABLE_DETAIL
         ) from None
-    except ValueError:
-        # Provider returned a non-JSON body: upstream fault, 502.
-        logger.error("Gemini returned a non-JSON response")
-        raise HTTPException(status_code=502, detail="AI returned an invalid response. Please try again.") from None
-    if remaining() <= 0:
-        logger.error("Gemini answered after the deadline")
-        raise timed_out()
-    return {"provider": "gemini", "data": data}
+
 
 def _extract_text(ai_resp: dict) -> str:
-    provider = ai_resp.get("provider", "gemini")
-    data = ai_resp.get("data", ai_resp)
-    
-    # Provider payloads are untrusted shape-wise: empty/missing
-    # candidates/choices/parts must yield "" (callers 502/fallback),
-    # never an IndexError 500.
-    if provider == "groq":
-        choices = data.get("choices") or [{}]
-        text = (choices[0].get("message", {}) or {}).get("content", "") or ""
-        text = text.strip() if isinstance(text, str) else ""
-    else:
-        candidates = data.get("candidates") or [{}]
-        parts = (candidates[0].get("content", {}) or {}).get("parts") or [{}]
-        text = parts[0].get("text", "") or ""
-        text = text.strip() if isinstance(text, str) else ""
-        
-    if text.startswith("```"):
-        text = text.strip().strip("`")
-        text = text.replace("json", "", 1).strip()
-    return text
+    return extract_text(ai_resp)
+
 
 def _to_questions(text: str) -> List[Dict[str, Any]]:
     try:
@@ -1169,7 +1038,7 @@ def generate_quiz(req: GenerateRequest, background_tasks: BackgroundTasks, curre
     except Exception as e:
         logger.error("Error fetching questions from DB: %s", type(e).__name__)
 
-    # 2. Fallback to Gemini if not enough questions in DB (SLOW)
+    # 2. Fallback to AI generation if not enough questions in DB (SLOW)
     # Hard cap on LLM attempts: if the model keeps returning unparseable
     # JSON, _to_questions() yields [] and an uncapped while loop would
     # call the LLM forever (quota + a hung request).

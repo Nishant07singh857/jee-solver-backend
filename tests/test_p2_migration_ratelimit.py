@@ -311,46 +311,59 @@ def test_no_redis_url_never_imports_redis(monkeypatch):
     rate_limit.reset_rate_limits()
 
 
-# ---------- google-genai seam ----------
+# ---------- Nemotron/Groq provider seam ----------
 
-def test_gemini_client_uses_google_genai_sdk(monkeypatch):
-    from app.core import gemini_client
+def test_ai_client_nemotron_first_with_model_and_timeout(monkeypatch):
+    from app.core import ai_client
 
-    monkeypatch.setenv("GEMINI_API_KEY", "test-placeholder")
-    fake_response = mock.MagicMock()
-    fake_response.text = "hello"
-    fake_client = mock.MagicMock()
-    fake_client.models.generate_content.return_value = fake_response
-    with mock.patch.object(gemini_client.genai, "Client",
-                           return_value=fake_client) as client_cls:
-        assert gemini_client.generate_text("prompt") == "hello"
-    client_cls.assert_called_once_with(api_key="test-placeholder")
-    # P3: call now also carries timeout + output-token cap config.
-    call = fake_client.models.generate_content.call_args
-    assert call.kwargs["model"] == "gemini-2.5-flash"
-    assert call.kwargs["contents"] == "prompt"
-    assert call.kwargs["config"].max_output_tokens == 4096
-    assert call.kwargs["config"].http_options.timeout == 25_000  # inside the frontend 30s timeout
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-placeholder")
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": "hello"}}]}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured.update(url=url, headers=headers, json=json,
+                        timeout=timeout)
+        return FakeResponse()
+
+    with mock.patch.object(ai_client._SESSION, "post",
+                           side_effect=fake_post):
+        assert ai_client.generate_text("prompt") == "hello"
+    assert "integrate.api.nvidia.com" in captured["url"]
+    assert captured["json"]["model"] == (
+        "nvidia/nemotron-3.5-super-vl-120b-a12b")
+    assert captured["json"]["max_tokens"] == 4096
+    # Primary gets a slice of the 25s budget so the Groq backup
+    # still has time if Nemotron hangs.
+    assert 0 < captured["timeout"] <= 25
 
 
-def test_gemini_client_missing_key_raises(monkeypatch):
-    from app.core import gemini_client
+def test_ai_client_missing_keys_raises(monkeypatch):
+    from app.core import ai_client
 
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    with pytest.raises(gemini_client.GeminiNotConfigured):
-        gemini_client.generate_text("prompt")
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    with pytest.raises(ai_client.AINotConfigured):
+        ai_client.generate_text("prompt")
 
 
-def test_no_deprecated_sdk_anywhere():
-    # google-generativeai must be gone from code and requirements.
+def test_no_provider_sdk_anywhere():
+    # AI providers are plain HTTPS: no provider SDK in code or
+    # requirements.
     for path in list((BACKEND_ROOT / "app").rglob("*.py")) + [
             BACKEND_ROOT / "main.py"]:
         text = path.read_text()
         assert "import google.generativeai" not in text, path
+        assert "from google import genai" not in text, path
         assert ".GenerativeModel(" not in text, path
     req = (BACKEND_ROOT / "requirements.txt").read_text()
     assert "google-generativeai==" not in req
-    assert "google-genai==" in req
+    assert "google-genai==" not in req
 
 
 # ---------- Smoke: every route, auth enforced ----------

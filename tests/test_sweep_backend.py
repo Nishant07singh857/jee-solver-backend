@@ -2,12 +2,12 @@
 
 Har test ek asal fix ko pin karta hai:
 - mock_bank validation KeyError ki jagah ValueError + year check
-- provider payload ke khaali candidates/choices/parts par IndexError nahi
+- provider payload ke khaali choices/message/content par IndexError nahi
 - weekly analytics: window ke bahar ka data has_data=True nahi deta
 - AI_MAX_OUTPUT_TOKENS / BATTLE_DAILY_COIN_CAP env validation
 - metrics by_method key space bounded (arbitrary method strings)
 - legacy update-coins par bhi daily battle cap (bypass band)
-- GeminiNotConfigured har jagah 503 (examiner/solutions/rag bhi)
+- AINotConfigured har jagah 503 (examiner/solutions/rag bhi)
 - firestore.rules: questions pool (answer keys) client-readable nahi
 """
 
@@ -67,17 +67,18 @@ def test_extract_text_empty_provider_shapes():
     from app.api.v1.endpoints.questions import _extract_text
 
     assert _extract_text({"provider": "groq", "data": {"choices": []}}) == ""
-    assert _extract_text({"provider": "gemini",
-                          "data": {"candidates": []}}) == ""
-    assert _extract_text({"provider": "gemini", "data": {
-        "candidates": [{"content": {"parts": []}}]}}) == ""
-    assert _extract_text({"provider": "gemini", "data": {
-        "candidates": [{"content": {}}]}}) == ""
+    assert _extract_text({"provider": "nemotron",
+                          "data": {"choices": []}}) == ""
+    assert _extract_text({"provider": "nemotron", "data": {
+        "choices": [{"message": {}}]}}) == ""
+    assert _extract_text({"provider": "nemotron", "data": {
+        "choices": [{}]}}) == ""
+    assert _extract_text({"provider": "nemotron", "data": {}}) == ""
     # Normal shapes still extract.
     assert _extract_text({"provider": "groq", "data": {"choices": [
         {"message": {"content": " hi "}}]}}) == "hi"
-    assert _extract_text({"provider": "gemini", "data": {"candidates": [
-        {"content": {"parts": [{"text": " yo "}]}}]}}) == "yo"
+    assert _extract_text({"provider": "nemotron", "data": {"choices": [
+        {"message": {"content": " yo "}}]}}) == "yo"
 
 
 # ---------- weekly analytics has_data ----------
@@ -160,7 +161,7 @@ def test_update_coins_respects_daily_battle_cap(client, db, monkeypatch):
     assert db.store["users"]["user1"]["battleCoinsToday"] == 30
 
 
-# ---------- GeminiNotConfigured is 503 everywhere ----------
+# ---------- AINotConfigured is 503 everywhere ----------
 
 def _png_bytes():
     import io
@@ -174,10 +175,10 @@ def _png_bytes():
 
 def test_ai_not_configured_is_503_not_500(client, db):
     from app.api.v1.endpoints import examiner, rag_features, solutions
-    from app.core.gemini_client import GeminiNotConfigured
+    from app.core.ai_client import AINotConfigured
 
     def _raise(*args, **kwargs):
-        raise GeminiNotConfigured("no key")
+        raise AINotConfigured("no key")
 
     with mock.patch.object(examiner, "generate_text", _raise):
         resp = client.post(

@@ -66,7 +66,7 @@ fails if a live route is missing from it.
 |---|---|---|---|---|---|---|
 | GET | `/` | none | — | — | `{message}` | — |
 AI provider failures are honest and clean on every AI route:
-missing/invalid `GEMINI_API_KEY`/`GROQ_API_KEY` -> `503`
+missing/invalid `NVIDIA_API_KEY`/`GROQ_API_KEY` -> `503`
 `"AI service is not configured right now. Please try again later."`;
 quota/provider/network failure -> `502`
 `"AI service is unavailable right now. Please try again later."`.
@@ -232,7 +232,7 @@ and is never returned before both players answer.
 
 ## Scaling notes (L21)
 
-- Sync handlers (Firestore/Gemini SDKs) run in FastAPI's threadpool;
+- Sync handlers (Firestore/AI provider calls) run in FastAPI's threadpool;
   async image/mentor handlers offload blocking work with
   `run_in_threadpool`. Quiz question-bank enrichment already runs as
   a background task after the response.
