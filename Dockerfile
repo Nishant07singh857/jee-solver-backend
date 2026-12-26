@@ -34,7 +34,7 @@
 # P2) workers/instances may be raised — the budget stays shared.
 
 # ---- Stage 1: build the virtualenv ----
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /app
@@ -46,7 +46,7 @@ RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install -r requirements.txt
 
 # ---- Stage 2: runtime ----
-FROM python:3.12-slim AS runner
+FROM python:3.13-slim AS runner
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
