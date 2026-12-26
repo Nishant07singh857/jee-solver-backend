@@ -27,8 +27,8 @@ def _llm_payload(n=10):
         "answer_index": 1, "topic": "Optics",
         "hint": "h", "explanation": "e",
     } for i in range(n)]
-    return {"provider": "gemini", "data": {"candidates": [
-        {"content": {"parts": [{"text": json.dumps(payload)}]}}]}}
+    return {"provider": "nemotron", "data": {"choices": [
+        {"message": {"content": json.dumps(payload)}}]}}
 
 
 # --- Practice PYQ / Coaching modes (exact frontend payloads) ---
@@ -431,7 +431,7 @@ def test_reminder_and_weekly_creators_opt_in_only(db):
     assert create_weekly_reports(db)["created"] == 0
 
 
-# --- Upload / Gemini / mentor / env ---
+# --- Upload / AI / mentor / env ---
 
 def test_upload_gif_rejected(client):
     buf = io.BytesIO()
@@ -444,8 +444,8 @@ def test_upload_gif_rejected(client):
     assert resp.status_code == 400
 
 
-def test_gemini_prompt_cap_list_shape():
-    from app.core.gemini_client import generate_text
+def test_ai_prompt_cap_list_shape():
+    from app.core.ai_client import generate_text
 
     with pytest.raises(ValueError):
         generate_text(["x" * 100_001, object()])

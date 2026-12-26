@@ -3,9 +3,9 @@ import logging
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
-from app.core.gemini_client import (
+from app.core.ai_client import (
     AI_NOT_CONFIGURED_DETAIL,
-    GeminiNotConfigured,
+    AINotConfigured,
     generate_text,
 )
 from app.core.rate_limit import enforce_heavy_llm_rate_limit
@@ -38,7 +38,7 @@ async def check_attempt(file: UploadFile = File(...), current_user: dict = Depen
 
     except HTTPException:
         raise
-    except GeminiNotConfigured:
+    except AINotConfigured:
         raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
     except Exception:
         # Upstream provider failure is a 502 (like mentor/ask), not a

@@ -19,7 +19,7 @@ from app.core.ai_memory import (
 )
 from app.core.auth import require_same_uid
 from app.core.cache import cache_get, cache_invalidate, cache_set, ttl_from_env
-from app.core.gemini_client import GeminiNotConfigured, generate_text
+from app.core.ai_client import AINotConfigured, generate_text
 from app.core.rate_limit import (
     enforce_llm_rate_limit,
     enforce_read_rate_limit,
@@ -2106,7 +2106,7 @@ def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_
     all treated as untrusted data -- sanitised, JSON-isolated in the
     merge prompt, and sanitised again before storage -- so crafted
     text cannot become a standing instruction in later mentor calls.
-    Sync handler: Firestore + Gemini are blocking, FastAPI runs this
+    Sync handler: Firestore + AI provider calls are blocking, FastAPI runs this
     in the threadpool instead of stalling the event loop.
     """
     uid = require_same_uid(current_user, request.uid)
@@ -2125,7 +2125,7 @@ def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_
             stored = (user_doc.to_dict() or {}).get("ai_memory", "")
             existing_memory = sanitize_untrusted_text(stored, 2000)
 
-        if existing_memory and os.getenv("GEMINI_API_KEY"):
+        if existing_memory and (os.getenv("NVIDIA_API_KEY") or os.getenv("GROQ_API_KEY")):
             try:
                 merged = generate_text(
                     build_memory_merge_prompt(
@@ -2134,7 +2134,7 @@ def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_
                 )
                 new_memory = sanitize_memory_output(merged)
             except Exception:
-                # Any Gemini failure (not only not-configured) falls
+                # Any AI provider failure (not only not-configured) falls
                 # back to the deterministic merge -- save-memory must
                 # not 500 because the merge model hiccuped (M19).
                 logger.exception("memory merge failed; using fallback")

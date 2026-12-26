@@ -12,7 +12,7 @@ the parts that are limited or not finished yet — see
 
 ## What it does
 
-- **AI endpoints** (Gemini, with Groq fallback for quiz/chat):
+- **AI endpoints** (Nemotron VL main, Groq backup):
   AI-generated practice quizzes, step-by-step explanations, doubt
   chat, JARVIS voice mentor (Hinglish replies), photo doubt solver,
   handwritten-solution examiner, NCERT-style mock/flashcard
@@ -69,14 +69,14 @@ the parts that are limited or not finished yet — see
 
 - Python 3.10+ (tested on 3.12), FastAPI, Pydantic
 - Firebase Admin SDK (Firestore + ID-token verification)
-- Google Gemini via the `google-genai` SDK (`app/core/gemini_client.py`
-  is the only SDK caller); Groq over HTTPS for quiz/chat fallback
+- NVIDIA Nemotron 3.5 Super VL 120B (main) + Groq (backup), both
+  over plain HTTPS behind `app/core/ai_client.py`; free tiers only
 - Optional Redis as the shared rate-limit store (multi-instance)
 
 ## Setup
 
 Prerequisites: Python 3.10+, a Firebase project (Firestore + Auth),
-and API keys for Gemini (and optionally Groq).
+and API keys for NVIDIA Nemotron (and optionally Groq).
 
 ```bash
 # from this repository's root (there is no backend/ subfolder here)
@@ -105,8 +105,8 @@ Firebase credentials are missing or invalid (fail-closed).
 |---|---|---|
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | one of these two | Whole Firebase service-account JSON as a single-line value |
 | `GOOGLE_APPLICATION_CREDENTIALS` | one of these two | Path to a credential file **outside** the repo |
-| `GEMINI_API_KEY` | yes, for AI routes | Google Gemini API key |
-| `GROQ_API_KEY` | no | Groq key; enables Groq fallback for quiz/chat |
+| `NVIDIA_API_KEY` | yes, for AI routes | NVIDIA API key (Nemotron VL, main model) |
+| `GROQ_API_KEY` | no | Groq key; enables the Groq backup provider |
 | `ALLOWED_ORIGINS` | in production | Comma-separated explicit frontend origins for CORS (default `http://localhost:3000`; `*` is ignored) |
 | `REDIS_URL` | multi-instance only | Shared rate-limit store, e.g. `redis://localhost:6379/0`. Unset = in-memory limiter (single instance) |
 | `LLM_RATE_LIMIT_MAX_REQUESTS` | no | AI budget units per user per window (default 20) |
@@ -117,7 +117,8 @@ Firebase credentials are missing or invalid (fail-closed).
 | `LOG_LEVEL` | no | `DEBUG`/`INFO` (default)/`WARNING`/`ERROR`/`CRITICAL` |
 | `WRITE_RATE_LIMIT_MAX_REQUESTS` / `WRITE_RATE_LIMIT_WINDOW_SECONDS` | no | Per-user write budget (defaults 120 per 60s) |
 | `READ_RATE_LIMIT_MAX_REQUESTS` / `READ_RATE_LIMIT_WINDOW_SECONDS` | no | Per-user expensive-read budget (defaults 300 per 60s) |
-| `GEMINI_TIMEOUT_SECONDS` | no | Gemini call timeout (default 25) |
+| `AI_TIMEOUT_SECONDS` | no | AI call timeout, both providers together (default 25, hard cap 25) |
+| `NVIDIA_MODEL` / `GROQ_MODEL` | no | Model overrides (defaults: Nemotron 3.5 Super VL 120B / qwen3.8-27b) |
 | `MAX_REQUEST_BODY_BYTES` | no | Overall request body cap (JSON bodies are additionally capped at 256 KB) |
 | `FAISS_INDEX_PATH` | no | Path to a FAISS index **you built and trust** (loading uses pickle deserialisation). Unset = RAG off |
 | `EXPLANATION_RATE_LIMIT_MAX_REQUESTS` / `_WINDOW_SECONDS` | no | Explanation bucket, separate from shared LLM budget (defaults 90 per 600s) |
@@ -187,7 +188,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-All tests mock Firebase/Gemini/Groq/Redis — no real service is
+All tests mock Firebase/Nemotron/Groq/Redis — no real service is
 called and no real credential is needed.
 
 CI (`.github/workflows/ci.yml`) runs on every PR and on `main`:
@@ -204,7 +205,7 @@ and the owner checklist in [DEPLOYMENT.md](DEPLOYMENT.md).
 - **Health (liveness):** `GET /api/v1/health` is public (no auth)
   and returns `200 {"status": "ok", "message": "API is running"}`
   when the process is up. It deliberately does not call
-  Firebase/Gemini/Redis — point load-balancer health checks at it,
+  Firebase/AI providers/Redis — point load-balancer health checks at it,
   and alert on 5xx rate / error logs separately. The Docker
   `HEALTHCHECK` uses the same route.
 - **Logs:** structured lines to stdout

@@ -45,6 +45,7 @@ def test_scanner_detects_synthetic_secrets(tmp_path):
         "github-token": "ghp_" + "a" * 40 + "\n",
         "google-api-key": "AIza" + "a" * 35 + "\n",
         "groq-api-key": "gsk_" + "a" * 30 + "\n",
+        "nvidia-api-key": "nvapi-" + "a" * 30 + "\n",
         "jwt": (
             "eyJ" + "a" * 12 + "." + "b" * 12 + "." + "c" * 12 + "\n"
         ),

@@ -56,6 +56,7 @@ _RULES = [
     ),
     ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("groq-api-key", re.compile(r"\bgsk_[A-Za-z0-9]{24,}\b")),
+    ("nvidia-api-key", re.compile(r"\bnvapi-[A-Za-z0-9_-]{24,}\b")),
     (
         "openai-style-key",
         re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b"),

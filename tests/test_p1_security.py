@@ -2,7 +2,7 @@
 responses, input caps, numeric bounds and server-defined coin rewards.
 
 All external services are mocked in conftest.py; no real
-Firebase/Gemini/Groq call is made.
+Firebase/Nemotron/Groq call is made.
 """
 
 import io
@@ -28,7 +28,7 @@ def _png_bytes(size=(8, 8)):
     return buf.getvalue()
 
 
-def _mock_gemini(module, text="mocked AI reply"):
+def _mock_ai(module, text="mocked AI reply"):
     # P2: endpoints call the shared google-genai helper; mock that seam.
     return mock.patch.object(module, "generate_text", return_value=text)
 
@@ -133,7 +133,7 @@ def test_upload_pixel_bomb_rejected(client, monkeypatch):
 def test_upload_valid_image_accepted(client):
     from app.api.v1.endpoints import examiner
 
-    with _mock_gemini(examiner, "Step 2 mein galti hai."):
+    with _mock_ai(examiner, "Step 2 mein galti hai."):
         resp = client.post(
             "/api/v1/examiner/check-attempt",
             files={"file": ("attempt.png", _png_bytes(), "image/png")},

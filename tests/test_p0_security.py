@@ -1,6 +1,6 @@
 """P0 security tests: auth on every route, uid from token, rate limit,
 fail-closed Firebase config. All external services are mocked in
-conftest.py; no real Firebase/Gemini/Groq call is made."""
+conftest.py; no real Firebase/Nemotron/Groq call is made."""
 
 from unittest import mock
 
@@ -148,7 +148,7 @@ def test_own_progress_and_leaderboard_and_topics(client):
 
 
 def test_own_memory_save_succeeds_without_llm(client, db):
-    # No existing ai_memory -> handler does not call Gemini.
+    # No existing ai_memory -> handler does not call the AI provider.
     resp = client.post(
         "/api/v1/users/save-memory",
         json={"topic": "Optics", "context": "lens formula"},

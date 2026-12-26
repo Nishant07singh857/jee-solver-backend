@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
-from app.core.gemini_client import (
+from app.core.ai_client import (
     AI_NOT_CONFIGURED_DETAIL,
     AI_UNAVAILABLE_DETAIL,
-    GeminiNotConfigured,
+    AINotConfigured,
     generate_text,
 )
 from app.core.rag import rag_context
@@ -108,7 +108,7 @@ _PROVIDER_DEADLINE_SECONDS = 25.0
 
 
 def _generate(contents, deadline=None) -> str:
-    """Gemini call via the shared google-genai helper (P2).
+    """AI call via the shared Nemotron/Groq provider layer.
 
     Provider/upstream failures are a 502 here (like mentor/ask), so
     the endpoints' own generic ``except`` stays a 500 for genuinely
@@ -130,7 +130,7 @@ def _generate(contents, deadline=None) -> str:
             result = generate_text(
                 contents, timeout_seconds=timeout_seconds
             )
-    except GeminiNotConfigured:
+    except AINotConfigured:
         raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
     except Exception:
         logger.exception("AI provider call failed")
@@ -172,7 +172,7 @@ class MockTestRequest(_StrictModel):
 def generate_mock_test(request: MockTestRequest, current_user: dict = Depends(enforce_heavy_llm_rate_limit)):
     """
     Generates hard, NCERT-based MCQs by first retrieving relevant textbook
-    chunks from the FAISS vector database and then feeding them to Gemini.
+    chunks from the FAISS vector database and then feeding them to the AI provider.
     """
     try:
         # Step 1: Retrieve relevant NCERT content (if RAG configured)
@@ -317,7 +317,7 @@ JSON Format (return EXACTLY this structure):
 @router.post("/photo-solve")
 async def photo_solve(file: UploadFile = File(...), current_user: dict = Depends(enforce_heavy_llm_rate_limit)):
     """
-    Accepts a photo of a doubt/question, extracts text with Gemini Vision,
+    Accepts a photo of a doubt/question, extracts text with Nemotron vision,
     searches FAISS for the official NCERT solution, and returns a grounded answer.
     """
     # Validate type/size/pixels before any AI call (400/413 on bad files).
@@ -331,7 +331,7 @@ def _photo_solve_sync(image):
     # frontend's 30s request timeout.
     deadline = time.monotonic() + _PROVIDER_DEADLINE_SECONDS
     try:
-        # Step 2: Extract the question text from the photo using Gemini Vision
+        # Step 2: Extract the question text from the photo using Nemotron vision
         extract_prompt = (
             "Look at this image carefully. Extract ONLY the question text (the problem statement). "
             "Do not solve it. Just return the plain text of the question in English. "

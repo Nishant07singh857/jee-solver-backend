@@ -1,7 +1,7 @@
 """P1 integration tests: cross-boundary flags closed in the QA phase.
 
 Store purchase / battle coins are server-side with
-Firestore-transaction idempotency; Gemini key goes in a header, never
+Firestore-transaction idempotency; provider key goes in a header, never
 the URL; solutions/solve-image response field matches the frontend.
 All external services mocked in conftest.py.
 """
@@ -181,9 +181,9 @@ def test_battle_coins_non_participant_forbidden(client, db):
     assert db.store["users"]["user1"]["jeeCoins"] == 100
 
 
-# ---------- Gemini key in header, never URL query ----------
+# ---------- Provider key in header, never URL query ----------
 
-def test_gemini_key_sent_as_header_not_url_query(monkeypatch):
+def test_nemotron_key_sent_as_header_not_url_query(monkeypatch):
     from app.api.v1.endpoints import questions
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
@@ -194,7 +194,7 @@ def test_gemini_key_sent_as_header_not_url_query(monkeypatch):
             pass
 
         def json(self):
-            return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+            return {"choices": [{"message": {"content": "ok"}}]}
 
     def fake_post(url, headers=None, json=None, timeout=None):
         captured.update(url=url, headers=headers or {})
@@ -202,10 +202,12 @@ def test_gemini_key_sent_as_header_not_url_query(monkeypatch):
 
     with mock.patch.object(questions.SESSION, "post", side_effect=fake_post):
         result = questions._llm_call("prompt")
-    assert result["provider"] == "gemini"
+    assert result["provider"] == "nemotron"
     assert "?key=" not in captured["url"]
     assert "key=" not in captured["url"]
-    assert captured["headers"].get("x-goog-api-key") == os.environ["GEMINI_API_KEY"]
+    assert "integrate.api.nvidia.com" in captured["url"]
+    assert captured["headers"].get("Authorization") == (
+        "Bearer " + os.environ["NVIDIA_API_KEY"])
 
 
 # ---------- photo-ai doubt tab contract: solutions/solve-image ----------

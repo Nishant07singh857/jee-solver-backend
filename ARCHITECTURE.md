@@ -20,7 +20,7 @@ trust decisions are made.
           ▼                                            ▼       ▼      ▼
 ┌────────────────────┐                     ┌────────────┐ ┌────────┐ ┌─────────┐
 │ 3. Firebase        │◀── Admin SDK ───────│ 3. (same)  │ │4. AI   │ │5. Redis │
-│ Auth + Firestore   │   (bypasses rules)  │ Firestore  │ │Gemini, │ │optional │
+│ Auth + Firestore   │   (bypasses rules)  │ Firestore  │ │Nemotron│ │optional │
 │ rules = client     │                     │            │ │Groq    │ │rate-    │
 │ boundary           │                     └────────────┘ │fallback│ │limit    │
 └────────────────────┘                                    └────────┘ └─────────┘
@@ -42,10 +42,11 @@ trust decisions are made.
    the Admin SDK, which bypasses security rules, so backend code
    must do its own ownership checks — and does (uid from token,
    mismatched uid in a request is rejected).
-4. **AI providers** — Google Gemini (via `google-genai`, only
-   `app/core/gemini_client.py` calls the SDK) for solving, quiz
-   generation, vision and the mentor; Groq over HTTPS as a fallback
-   for quiz/chat generation in `app/api/v1/endpoints/questions.py`.
+4. **AI providers** — NVIDIA Nemotron 3.5 Super VL 120B (main,
+   text + photo/vision) with Groq as fast backup, both over plain
+   HTTPS behind the one provider layer `app/core/ai_client.py`,
+   for solving, quiz generation, vision and the mentor. Free
+   tiers only; no provider SDK is installed.
    AI output is untrusted input: it is sanitised before storage
    (`app/core/ai_memory.py`) and before rendering (frontend
    DOMPurify).
@@ -79,8 +80,8 @@ the current top-level `jeeCoins` exactly once.
 charged by weight: heavy vision/generation routes cost
 `LLM_RATE_LIMIT_HEAVY_WEIGHT`, default 4, of a 20-units-per-600s
 budget) → upload validated as a real image, size/pixel capped,
-EXIF stripped → Gemini call with timeout (`GEMINI_TIMEOUT_SECONDS`,
-default 60) → answer JSON back. The photo itself is never stored.
+EXIF stripped → Nemotron call (Groq backup on failure) with
+one overall timeout (`AI_TIMEOUT_SECONDS`, default 25, hard cap 25) → answer JSON back. The photo itself is never stored.
 
 **Server-scored mock / assessment / battle.** `start` creates an
 attempt document server-side and returns questions **without** the
@@ -137,17 +138,17 @@ it** — see DEPLOYMENT.md §2.
 In the order it will actually hurt, based on the code as-is:
 
 1. **AI provider quota and cost, not our servers.** Every doubt,
-   quiz and photo is a Gemini call. Per-user budgets cap abuse, but
+   quiz and photo is a Nemotron/Groq call. Per-user budgets cap abuse, but
    total spend/quota scales linearly with active students. First
    symptom: provider 429s and a bill, while CPU is idle. Mitigation
    order: raise provider quota, cache repeated explanations, then
-   consider a cheaper model tier for light routes. (Groq fallback
-   covers quiz/chat only, not vision.)
+   consider a cheaper model tier for light routes. (Groq backup
+   covers text and, via its vision model, photo routes too.)
 2. **The single uvicorn worker.** The Dockerfile runs `--workers 1`
    on purpose (in-memory rate limiting). Many endpoints are plain
    `def` handlers doing blocking Firestore/AI calls in FastAPI's
    threadpool, so one worker saturates on threadpool + long AI
-   waits (up to the 60s Gemini timeout) before it saturates on CPU.
+   waits (up to the 25s AI timeout) before it saturates on CPU.
    Fix is known and gated: set `REDIS_URL`, then raise
    workers/instances (DEPLOYMENT.md §4 and the scaling runbook).
 3. **Firestore read amplification in analytics/leaderboard.**
@@ -181,8 +182,8 @@ retries).
 | Uvicorn (1 worker) | ASGI server; worker count is a rate-limit correctness decision, not a performance default (see above). |
 | Firebase Auth | Students already sign in with it from the browser; the backend only verifies ID tokens, so no password handling exists here at all. |
 | Firestore (Admin SDK) | The frontend already reads/writes student data there directly under rules; one database, no sync layer. Admin SDK bypasses rules, hence server-side ownership checks. |
-| Gemini (`google-genai`) | Multimodal (photo solving/examiner) + Hinglish mentor in one provider; isolated behind `app/core/gemini_client.py` so the SDK surface is one file. |
-| Groq (HTTPS) | Cheap/fast fallback for quiz/chat generation when Gemini is unavailable; not used for vision. |
+| NVIDIA Nemotron VL (HTTPS) | Main model: multimodal (photo solving/examiner) + Hinglish mentor; isolated behind `app/core/ai_client.py`. Free tier. |
+| Groq (HTTPS) | Fast backup when Nemotron fails/times out, including a vision model for photo routes. Free tier. |
 | Redis (optional) | Only job: shared rate-limit counters across instances. Optional so single-instance deploys stay dependency-free. |
 | Pillow | Verifies uploads are real images, enforces pixel caps, strips EXIF before anything reaches a model. (Known CVE with no fix yet — SECURITY.md.) |
 | Sentry (optional, env-gated) | Error tracking that is fully off — SDK not even imported — until `SENTRY_DSN` is set; PII scrubbed when on. |
@@ -204,7 +205,8 @@ app/api/v1/endpoints/    One router per feature area: questions (AI quiz/
 app/core/                Cross-cutting: auth (token verify), firebase_init
                          (env-only credentials, fail-closed), env_validation
                          (startup checks), rate_limit, upload_validation,
-                         gemini_client (only SDK caller), ai_memory
+                         ai_client (Nemotron/Groq provider layer),
+                         ai_memory
                          (prompt-injection-safe memory), rag, error_tracking.
 app/services/            analytics_service (real-data aggregation),
                          battle_service (matchmaking/scoring),
@@ -214,7 +216,7 @@ app/services/            analytics_service (real-data aggregation),
 app/data/                mock_question_bank.json — the 29-question bank
                          (Physics 13, Chemistry 8, Maths 8) shared by
                          mock/assessment/battle.
-tests/                   pytest suite; Firebase/Gemini/Groq/Redis all
+tests/                   pytest suite; Firebase/Nemotron/Groq/Redis all
                          mocked — no real service is ever called.
 scripts/                 Owner-run one-offs (legacy coin backfill).
 knowledge_base/          Textbook PDFs for optional RAG (~89 MB in Git

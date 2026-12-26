@@ -58,7 +58,7 @@ revoke immediately and accept the downtime.
    afterwards. Record completion here with a date (never the
    key value/id): _old key revoked: NOT YET (owner to fill in)._
 5. **Decide on the other secrets from that era.** If
-   `GEMINI_API_KEY`, `GROQ_API_KEY`, or a Redis password ever
+   `NVIDIA_API_KEY`, `GROQ_API_KEY`, or a Redis password ever
    entered the repo or a committed `.env`, rotate them the same
    way; a history scan (gitleaks over all refs) is how you
    confirm. Also verify Firebase web API key restrictions
@@ -118,8 +118,8 @@ Admin credential has full database access.
 |---|---|---|---|---|
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | one of these two | **yes — full DB access** | hosting secret store, runtime only | separate key per Firebase project; test project key in test deploy only |
 | `GOOGLE_APPLICATION_CREDENTIALS` | one of these two | path only, file is secret | runtime env; file mounted outside repo/image | same rule as above |
-| `GEMINI_API_KEY` | yes, for AI routes | **yes** | secret store, runtime | use a separate key/quota for test so load tests cannot burn live quota |
-| `GROQ_API_KEY` | no (quiz/chat fallback) | **yes** | secret store, runtime | separate key for test, same reason |
+| `NVIDIA_API_KEY` | yes, for AI routes | **yes** | secret store, runtime | Nemotron VL main model; free tier |
+| `GROQ_API_KEY` | no (backup provider) | **yes** | secret store, runtime | Groq backup when Nemotron fails; free tier |
 | `REDIS_URL` | before >1 instance/worker | **yes** (contains password) | secret store, runtime | separate Redis (or DB index) per environment |
 | `SENTRY_DSN` | no (off when unset) | treat as secret | secret store, runtime | separate Sentry project/environment per deploy |
 | `ALLOWED_ORIGINS` | in production | no | runtime env | test: test frontend origin; live: exact live https origin(s), no wildcard |
@@ -130,7 +130,7 @@ Admin credential has full database access.
 | `WRITE_RATE_LIMIT_MAX_REQUESTS` / `WRITE_RATE_LIMIT_WINDOW_SECONDS` / `READ_RATE_LIMIT_MAX_REQUESTS` / `READ_RATE_LIMIT_WINDOW_SECONDS` | no (120/60s, 300/60s) | no | runtime env | same in both unless testing limits |
 | `MAX_IMAGE_UPLOAD_MB` / `MAX_IMAGE_UPLOAD_BYTES` / `MAX_IMAGE_PIXELS` | no (10 MB / — / 25 MP) | no | runtime env | same in both |
 | `MAX_REQUEST_BODY_BYTES` | no (12 MB; JSON capped 256 KB) | no | runtime env | same in both |
-| `GEMINI_TIMEOUT_SECONDS` | no (25) | no | runtime env | exact name with `_SECONDS` -- `GEMINI_TIMEOUT` (without) is ignored by the code; same in both |
+| `AI_TIMEOUT_SECONDS` | no (25) | no | runtime env | hard-capped at 25 in code; covers Nemotron + Groq backup together |
 | `FAISS_INDEX_PATH` | no (RAG off when unset) | no, but the index is trusted code-adjacent data (pickle) | runtime env + mounted index | only an index you built; never download one |
 | `EXPLANATION_RATE_LIMIT_MAX_REQUESTS` / `EXPLANATION_RATE_LIMIT_WINDOW_SECONDS` | no (90/600s) | no | runtime env | same in both |
 | `UNAUTH_RATE_LIMIT_MAX_FAILURES`, `UNAUTH_RATE_LIMIT_WINDOW_SECONDS`, `UNAUTH_TOKEN_REPLAY_LIMIT`, `TRUST_PROXY_HEADERS` | no (30/300s, 10, off) | no | runtime env | `TRUST_PROXY_HEADERS=true` only behind a trusted proxy (§5) |
@@ -141,22 +141,22 @@ Admin credential has full database access.
 | `TRUSTED_PROXY_HOPS` | no (default 1) | no | runtime env | only with `TRUST_PROXY_HEADERS=true` |
 | `READY_CACHE_SECONDS` | no (default 30) | no | runtime env | deep-ready result cache |
 | `ADMIN_ALLOWED_UIDS` / `METRICS_ALLOWED_UIDS` | no | no | runtime env | operator uids for `/api/v1/admin/*` + `/api/v1/metrics` (one shared gate; or grant the `admin` claim via `scripts/set_admin_claim.py`) |
-| `GEMINI_MODEL` / `EMBEDDING_MODEL_REVISION` | no | no | runtime env | model override / RAG embedding pin |
+| `NVIDIA_MODEL` / `GROQ_MODEL` / `EMBEDDING_MODEL_REVISION` | no | no | runtime env | model overrides / RAG embedding pin |
 | `PORT` | platform-injected | no | set by Render/Cloud Run, do not set manually there | local default 8000; Dockerfile start command binds `$PORT` |
 
 Where the AI keys come from (never invent or reuse a leaked one):
 
-- **Gemini:** Google AI Studio -> https://aistudio.google.com/apikey
-  -> "Create API key" (pick/create the Google Cloud project that
-  should own quota/billing). Copy the key once, straight into the
-  host env store as `GEMINI_API_KEY` (on Render: your service ->
-  **Environment** -> **Add Environment Variable** -> key
-  `GEMINI_API_KEY`, value = the new key -> **Save Changes**, which
-  redeploys). Do not paste it into the repo, chat, or frontend env.
+- **NVIDIA Nemotron (main):** https://build.nvidia.com -> open the
+  Nemotron 3.5 Super VL model page -> "Get API Key". Copy the key
+  once, straight into the host env store as `NVIDIA_API_KEY` (on
+  Render: your service -> **Environment** -> **Add Environment
+  Variable** -> key `NVIDIA_API_KEY`, value = the new key ->
+  **Save Changes**, which redeploys). Do not paste it into the
+  repo, chat, or frontend env. Free tier only.
   A missing/invalid key is safe but visible: AI routes answer
   `503 "AI service is not configured right now..."` and the raw
   provider error stays in server logs only.
-- **Groq (optional quiz/chat provider):** https://console.groq.com/keys
+- **Groq (backup provider):** https://console.groq.com/keys
   -> create key -> same host env store as `GROQ_API_KEY`.
 - After changing either key, redeploy/restart and verify one AI
   route (e.g. JARVIS mentor ask) plus `/api/v1/health`.
@@ -205,15 +205,15 @@ already does) so no `server: uvicorn` banner is sent.
   `FIREBASE_SERVICE_ACCOUNT_JSON` (secret, §1) -- or a Render secret
   file named `serviceAccountKey.json` (mounted at
   `/etc/secrets/serviceAccountKey.json`, code loads it from there),
-  `GEMINI_API_KEY` (secret, Google AI Studio -- §3),
-  `GROQ_API_KEY` (secret, optional),
+  `NVIDIA_API_KEY` (secret, NVIDIA Build -- §3),
+  `GROQ_API_KEY` (secret, backup provider),
 - `ALLOWED_ORIGINS` optional on Render: unset defaults to the live
   frontend origin `https://jee-solver-frontend.vercel.app`
   (+ localhost outside production). Set it only to change origins,
   comma-separate, never `*`.
   `ADMIN_ALLOWED_UIDS` and/or `METRICS_ALLOWED_UIDS` (operator
   uids; or the `admin` claim via `scripts/set_admin_claim.py`),
-  `GEMINI_TIMEOUT_SECONDS=25` (exact name; optional),
+  `AI_TIMEOUT_SECONDS=25` (optional; hard cap 25),
   `HEALTH_DEEP_CHECK=true` (optional, deep `/ready`).
   Render injects `PORT` itself -- do not add it manually.
 - After deploy, verify: `GET /api/v1/health` 200,
@@ -279,7 +279,7 @@ unauthenticated floods.
 Health contract: `GET /api/v1/health` is public (no auth) and
 returns `200 {"status": "ok", "message": "API is running"}` when
 the process is up. It is a liveness check only — it deliberately
-does not call Firebase/Gemini/Redis, so point load-balancer health
+does not call Firebase/AI providers/Redis, so point load-balancer health
 checks at it, and alert on 5xx rate / error logs separately.
 
 Readiness: `GET /api/v1/ready` is shallow by default; set
@@ -371,7 +371,7 @@ below. Nothing in this section is verified live yet.
 - **What health cannot see:** AI provider outage/quota exhaustion
   (health stays green while every doubt fails), rising 429s, and
   slow responses. Cover those with the error-rate alert in §9.3
-  and by watching provider quota in the Gemini/Groq consoles.
+  and by watching provider quota in the NVIDIA/Groq consoles.
   `aiKeyConfigured: missing` in deep `/ready` is the one AI signal
   available — alert if it ever appears in production.
 
@@ -452,7 +452,7 @@ first at 10× traffic"):
    the fallback warning never appears, *then* raise workers/
    instances. Raising instances before Redis multiplies every
    per-user AI budget by the instance count (cost/abuse hole).
-3. **AI quota before server capacity:** watch Gemini quota/billing
+3. **AI quota before server capacity:** watch Nemotron/Groq free-tier quota
    alerts; raise quota and consider caching repeated explanations
    before adding instances — AI calls, not CPU, are the ceiling.
 4. **Firestore read cost:** when leaderboard/analytics reads show

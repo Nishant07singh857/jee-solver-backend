@@ -1,7 +1,7 @@
 // JEE Solver — k6 load test (QA review, 2026-12-23)
 //
 // ⚠️  CHETAABNI / WARNING — PAID API:
-//   The AI scenario below calls a REAL Gemini/Groq-backed route
+//   The AI scenario below calls a REAL Nemotron/Groq-backed route
 //   (POST /api/v1/questions/chat). Every request costs real money /
 //   quota on whichever API key the target backend is configured
 //   with, and it also burns the test user's LLM rate-limit budget

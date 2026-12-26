@@ -6,7 +6,7 @@ prompt-injection chain, security headers/request-id/body cap, env
 validation, write/read rate-limit buckets, questions/RAG input and
 LLM-output validation, analytics caps, streak transaction shape,
 rules text invariants, and the frontend firebase.js contract.
-Everything is mocked; no real Firebase/Gemini/Groq/Redis call.
+Everything is mocked; no real Firebase/Nemotron/Groq/Redis call.
 """
 
 import io
