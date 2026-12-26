@@ -36,15 +36,15 @@
 # redis is the shared rate-limit store, used only when REDIS_URL
 # is set; without it the limiter falls back to in-memory and this
 # package is never imported.
-fastapi==0.133.0  # >=0.133 allows starlette>=1.3.1 (pip-audit fixes)
-uvicorn==0.35.0
+fastapi==0.168.4  # >=0.133 allows starlette>=1.3.1 (pip-audit fixes)
+uvicorn==0.58.0
 gunicorn==23.0.0  # Render start command runs gunicorn + UvicornWorker
 pydantic==2.14.4
-firebase-admin==7.1.0
+firebase-admin==7.8.0
 redis==8.2.1
-python-dotenv==1.2.2  # pip-audit PYSEC-2026-2270 fix
-python-multipart==0.0.31  # pip-audit fixes up to PYSEC-2026-3040
-requests==2.33.0  # pip-audit PYSEC-2026-2275 fix
-urllib3==2.8.0  # pip-audit fixes up to PYSEC-2026-4177  # imported directly (Retry) in questions.py
+python-dotenv==1.2.4  # pip-audit PYSEC-2026-2270 fix
+python-multipart==0.0.37  # pip-audit fixes up to PYSEC-2026-3040
+requests==2.34.2  # pip-audit PYSEC-2026-2275 fix
+urllib3==2.8.1  # pip-audit fixes up to PYSEC-2026-4177  # imported directly (Retry) in questions.py
 Pillow==13.0.0  # exact pin (P3): reproducible installs; CVE-2026-137940 has no fixed release yet, see header
 sentry-sdk==3.1.0  # env-gated error tracking (SENTRY_DSN); imported only when DSN set
