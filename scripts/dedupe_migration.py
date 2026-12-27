@@ -23,7 +23,6 @@ Usage (backend repo root se):
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import sys
 from pathlib import Path
@@ -46,9 +45,19 @@ def _norm_text(value) -> str:
 
 
 def question_content_key(data: dict) -> str:
-    """Sawal ki pehchan: subject + normalized question text."""
-    raw = f"{data.get('subject', '')}|{_norm_text(data.get('question'))}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    """Sawal ki pehchan: subject + normalized question text.
+
+    Ek formula: mock_bank.content_hash -- wahi jo pool import
+    id/contentHash aur quiz dedupe use karte hain. Pehle migration
+    ka apna alag hash tha, isliye ek sawal ke do hash bann sakte
+    the; ab stored contentHash bhi canonical par converge hota hai.
+    """
+    from app.services.mock_bank import content_hash
+
+    return content_hash(
+        str(data.get("subject") or ""),
+        str(data.get("question") or ""),
+    )
 
 
 def plan_user_cleanup(data: dict) -> dict:
@@ -77,25 +86,47 @@ def plan_user_cleanup(data: dict) -> dict:
 
 
 def plan_question_cleanup(data: dict) -> dict:
-    """questions/{id}: ``answer_index`` ek sach.
+    """questions/{id}: ek sach wale field.
 
-    ``correctAnswer`` text twin hatao; agar sirf wahi hai toh
-    options mein match karke answer_index banao. Match na ho toh
-    doc ko haath mat lagao (review queue mein rahega).
+    - ``answer_index`` ek jawab: ``correctAnswer`` text twin hatao;
+      agar sirf wahi hai toh options mein match karke answer_index
+      banao.
+    - ``reviewStatus`` har row par: legacy row (bina status) jo aaj
+      legacy scan se serve hoti hai use ``approved`` stamp karo
+      (serve hona waisa hi rahega, bas approved query se), AI row
+      ya bina-jawab wali row ``pending_review`` quarantine mein --
+      taaki owner migration ke baad QUESTION_POOL_LEGACY_SCAN=off
+      karke dohra padhna band kar sake. Pehle se status wali row
+      kabhi downgrade nahi hoti.
+    - Document id hi id hai: duplicate ``id`` field hatao.
+    - ``contentHash`` canonical formula par (galat-format purana
+      hash bhi theek hota hai).
     """
     updates: dict = {}
+    deletes: list[str] = []
     options = data.get("options") or []
     idx = data.get("answer_index")
     correct = data.get("correctAnswer")
-    if isinstance(idx, bool) or not isinstance(idx, int):
-        if isinstance(correct, str) and correct in options:
-            updates["answer_index"] = options.index(correct)
-            updates["_delete"] = ["correctAnswer"]
-        return updates
-    if "correctAnswer" in data:
-        updates["_delete"] = ["correctAnswer"]
-    if not data.get("contentHash"):
-        updates["contentHash"] = question_content_key(data)
+    key_ok = isinstance(idx, int) and not isinstance(idx, bool) \
+        and 0 <= idx < len(options)
+    if not key_ok and isinstance(correct, str) and correct in options:
+        updates["answer_index"] = options.index(correct)
+        key_ok = True
+    if "correctAnswer" in data and key_ok:
+        deletes.append("correctAnswer")
+    if "id" in data:
+        deletes.append("id")
+    if not data.get("reviewStatus"):
+        if data.get("source") == "ai_generated" or not key_ok:
+            updates["reviewStatus"] = "pending_review"
+        else:
+            updates["reviewStatus"] = "approved"
+    if data.get("question"):
+        canonical = question_content_key(data)
+        if data.get("contentHash") != canonical:
+            updates["contentHash"] = canonical
+    if deletes:
+        updates["_delete"] = deletes
     return updates
 
 
@@ -110,8 +141,11 @@ def plan_twin_cleanup(data: dict) -> dict:
 
 
 def plan_bookmark_cleanup(data: dict) -> dict:
-    """userBookmarks/{uid}: har key canonical {bookmarkedAtEpoch}
-    ya gayab. Legacy true/false/'bookmarkedAt' shapes ek karo."""
+    """userBookmarks/{uid}: har key canonical details object
+    ({questionId, question, options, ..., bookmarkedAtEpoch}) ya
+    gayab. Legacy true/false/'bookmarkedAt' shapes ek karo;
+    maujuda details kabhi strip mat karo (revision wahi padhta
+    hai) -- sirf epoch theek karo."""
     updates: dict = {}
     deletes: list[str] = []
     for key, value in (data or {}).items():
@@ -123,14 +157,15 @@ def plan_bookmark_cleanup(data: dict) -> dict:
             epoch = value.get("bookmarkedAtEpoch")
             if isinstance(epoch, bool) or not isinstance(epoch, int):
                 legacy = value.get("bookmarkedAt")
-                updates[key] = {
-                    "bookmarkedAtEpoch": (
-                        legacy if isinstance(legacy, int)
-                        and not isinstance(legacy, bool) else 0
-                    )
+                fixed = {
+                    k: v for k, v in value.items()
+                    if k != "bookmarkedAt"
                 }
-            elif set(value) != {"bookmarkedAtEpoch"}:
-                updates[key] = {"bookmarkedAtEpoch": epoch}
+                fixed["bookmarkedAtEpoch"] = (
+                    legacy if isinstance(legacy, int)
+                    and not isinstance(legacy, bool) else 0
+                )
+                updates[key] = fixed
     if deletes:
         updates["_delete"] = deletes
     return updates

@@ -53,11 +53,21 @@ def test_closed_ai_routes_return_honest_410(client):
         "/api/v1/examiner/check-attempt",
         files={"file": ("a.png", b"x", "image/png")}, headers=USER1)
     assert resp.status_code == 410
+    # Coaching option band nahi hai: student ko wahi option milta
+    # hai, bas sawal AI ki jagah database se aate hain -- 25-sawal
+    # modal set, answer key ke bina, institute ka nakli dawa nahi.
     resp = client.post(
         "/api/v1/questions/generate-quiz",
         json={"subject": "Physics", "mode": "coaching",
               "topic": "coaching_X"}, headers=USER1)
-    assert resp.status_code == 410
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["mode"] == "coaching"
+    assert body["total"] == 25
+    assert len(body["questions"]) == 25
+    assert body["quizTitle"] == "Physics - Modal Paper Practice"
+    assert all("correctAnswer" not in q and "answer_index" not in q
+               for q in body["questions"])
 
 
 def test_ai_calls_only_in_jarvis_and_photo_paths():

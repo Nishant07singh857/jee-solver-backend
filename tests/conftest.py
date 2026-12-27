@@ -148,6 +148,10 @@ class FakeQuery:
         return self._clone(select_fields=list(fields))
 
     def start_after(self, snapshot):
+        # Real SDK also accepts a list of order-field values; for
+        # __name__ order that value is a document reference.
+        if isinstance(snapshot, (list, tuple)):
+            snapshot = snapshot[0]
         return self._clone(cursor_id=snapshot.id)
 
     def stream(self):

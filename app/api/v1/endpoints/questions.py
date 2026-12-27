@@ -1,4 +1,4 @@
-import hashlib, json, random, re, logging, time, uuid
+import hashlib, json, os, random, re, logging, time, uuid
 from datetime import datetime, timezone
 from typing import Annotated, List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -233,11 +233,30 @@ def _normalize(items: List[Dict[str, Any]], subject: str, fallback_topic: Option
     return cleaned
 
 def _content_hash(subject: str, question: str) -> str:
-    """Stable dedupe key for a generated question (sweep H4)."""
-    normalized = re.sub(r"\s+", " ", question.strip().lower())
-    return hashlib.sha256(
-        f"{subject}\x00{normalized}".encode("utf-8")
-    ).hexdigest()
+    """Stable dedupe key for a question (sweep H4).
+
+    One canonical formula lives in mock_bank.content_hash; pool
+    import, quiz dedupe and the dedupe migration all use it, so a
+    question's identity can never hash two ways.
+    """
+    return mock_bank.content_hash(subject, question)
+
+
+def _bank_serving_row(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Normalized serving row for a built-in bank entry.
+
+    Fast path: the row precomputed when the bank was loaded (no
+    re-validation per request). A substituted/custom entry misses
+    the identity-checked cache and is validated exactly as before.
+    """
+    row = mock_bank.cached_normalized_row(entry)
+    if row is not None:
+        return row
+    valid = _valid_bank_question(entry)
+    if valid is None:
+        return None
+    valid["id"] = entry["id"]
+    return valid
 
 
 def _generated_id(subject: str, question: str) -> str:
@@ -512,6 +531,19 @@ def _public_question(q: Dict[str, Any]) -> Dict[str, Any]:
 # serving until a backfill stamps them approved. Both scans are
 # cursor-paged and scan-capped; hitting a cap is logged, never
 # silent. Projection: only the fields validation/serving needs.
+#
+# Read seema (Firestore bills per document read): a page never
+# asks for more documents than the candidates still missing, so a
+# 5-question quick quiz reads at most 15 approved docs -- not a
+# fixed 90-doc page. If malformed/quarantined rows eat a page,
+# the next page doubles (bounded by POOL_PAGE_SIZE) so a dirty
+# pool still converges in a few round trips instead of many.
+# The legacy supplement stops at the target (not target*3): it is
+# a top-up, and every extra legacy page re-reads approved/pending
+# docs the first query already saw. Once the owner has run the
+# dedupe migration (it stamps reviewStatus on legacy rows) and
+# verified no row lacks reviewStatus, QUESTION_POOL_LEGACY_SCAN=off
+# removes that second query -- and its double reads -- entirely.
 POOL_PAGE_SIZE = 90
 POOL_MAX_SCAN = 900
 _POOL_FIELDS = [
@@ -521,11 +553,54 @@ _POOL_FIELDS = [
 ]
 
 
-def _pool_page(query, cursor):
-    page_query = query.select(_POOL_FIELDS).limit(POOL_PAGE_SIZE)
+def _legacy_scan_enabled() -> bool:
+    return os.environ.get(
+        "QUESTION_POOL_LEGACY_SCAN", "on"
+    ).strip().lower() not in ("off", "0", "false", "no")
+
+
+def _pool_page(query, cursor, page_size: int):
+    page_query = query.select(_POOL_FIELDS).limit(page_size)
     if cursor is not None:
         page_query = page_query.start_after(cursor)
     return list(page_query.stream())
+
+
+def _scan_pool(query, absorb, candidates, goal: int,
+               initial_page: Optional[int] = None) -> int:
+    """Cursor-page ``query`` until ``goal`` candidates or exhausted.
+
+    Returns documents scanned. Page size adapts to what is still
+    missing (see the read-seema note above); the scan cap bounds
+    a pathological pool and is the caller's to log. The legacy
+    scan passes a full first page: its pool is expected dirty
+    (pending rows interleaved), so round trips matter more than
+    the handful of extra reads.
+    """
+    scanned = 0
+    cursor = None
+    page_size = min(
+        POOL_PAGE_SIZE,
+        initial_page or max(1, goal - len(candidates)),
+    )
+    while len(candidates) < goal and scanned < POOL_MAX_SCAN:
+        page_size = min(page_size, POOL_MAX_SCAN - scanned)
+        docs = _pool_page(query, cursor, page_size)
+        if not docs:
+            break
+        scanned += len(docs)
+        cursor = docs[-1]
+        absorb(docs, goal)
+        if len(docs) < page_size:
+            break  # query exhausted
+        # Full page but still short: some rows were invalid or
+        # duplicates. Grow the next page so dirty pools converge
+        # in O(log) round trips, never past the page cap.
+        page_size = min(
+            POOL_PAGE_SIZE,
+            max(page_size * 2, goal - len(candidates)),
+        )
+    return scanned
 
 
 def _fetch_pool_questions(client, subject: str,
@@ -537,8 +612,10 @@ def _fetch_pool_questions(client, subject: str,
     seen_ids = set()
     seen_hashes = set()
 
-    def absorb(docs) -> None:
+    def absorb(docs, goal: int) -> None:
         for doc in docs:
+            if len(candidates) >= goal:
+                return
             if doc.id in seen_ids:
                 continue
             seen_ids.add(doc.id)
@@ -563,17 +640,7 @@ def _fetch_pool_questions(client, subject: str,
     )
     if topic:
         approved_query = approved_query.where("topic", "==", topic)
-    scanned = 0
-    cursor = None
-    while len(candidates) < want and scanned < POOL_MAX_SCAN:
-        docs = _pool_page(approved_query, cursor)
-        if not docs:
-            break
-        scanned += len(docs)
-        cursor = docs[-1]
-        absorb(docs)
-        if len(docs) < POOL_PAGE_SIZE:
-            break
+    scanned = _scan_pool(approved_query, absorb, candidates, want)
     if scanned >= POOL_MAX_SCAN and len(candidates) < want:
         logger.warning(
             "pool approved scan cap hit subject=%s scanned=%d "
@@ -585,21 +652,15 @@ def _fetch_pool_questions(client, subject: str,
     # subject(/topic) query and let _valid_bank_question drop
     # quarantined/malformed rows; dedupe by id/hash above means
     # approved rows already collected are not double-counted.
-    if len(candidates) < target:
+    # Goal is the target only -- see the read-seema note above.
+    if len(candidates) < target and _legacy_scan_enabled():
         legacy_query = col.where("subject", "==", subject)
         if topic:
             legacy_query = legacy_query.where("topic", "==", topic)
-        scanned = 0
-        cursor = None
-        while len(candidates) < want and scanned < POOL_MAX_SCAN:
-            docs = _pool_page(legacy_query, cursor)
-            if not docs:
-                break
-            scanned += len(docs)
-            cursor = docs[-1]
-            absorb(docs)
-            if len(docs) < POOL_PAGE_SIZE:
-                break
+        scanned = _scan_pool(
+            legacy_query, absorb, candidates, target,
+            initial_page=POOL_PAGE_SIZE,
+        )
         if scanned >= POOL_MAX_SCAN and len(candidates) < target:
             logger.warning(
                 "pool legacy scan cap hit subject=%s scanned=%d "
@@ -648,6 +709,21 @@ def _apply_progress(transaction, client, uid: str,
         )
 
 
+def _stored_correct_answer(question: Dict[str, Any]):
+    """Correct option text for a stored session question.
+
+    Derived from the one sach (answer_index into options); the
+    stored correctAnswer twin is only a legacy fallback for
+    sessions written before the twin was dropped.
+    """
+    options = question.get("options") or []
+    ai = question.get("answer_index")
+    if isinstance(ai, int) and not isinstance(ai, bool) \
+            and 0 <= ai < len(options):
+        return options[ai]
+    return question.get("correctAnswer")
+
+
 def _run_quiz_transaction(client, work):
     @firestore.transactional
     def _wrapped(transaction):
@@ -693,7 +769,10 @@ def _create_quiz_session(client, uid: str, subject: str, mode: str,
                 expires_at, timezone.utc
             ),
             # Full questions incl. key -- server-only collection
-            # (firestore.rules default-denies quizSessions).
+            # (firestore.rules default-denies quizSessions). Ek
+            # sach: answer_index only; correctAnswer text is
+            # derived from options on read, never stored as a
+            # second copy that can disagree.
             "questions": [
                 {
                     "id": q["id"],
@@ -703,7 +782,6 @@ def _create_quiz_session(client, uid: str, subject: str, mode: str,
                     "question": q["question"],
                     "options": q["options"],
                     "answer_index": q["answer_index"],
-                    "correctAnswer": q["correctAnswer"],
                     "hint": q.get("hint"),
                     "explanation": q.get("explanation"),
                 }
@@ -756,9 +834,9 @@ def enrich_and_save_questions(questions: List[Dict[str, Any]], source: str = "ad
                 continue
             # Canonical pool schema (ek sach): answer_index is the
             # only stored key; correctAnswer is derived on read,
-            # never stored as a second copy that can disagree.
+            # never stored as a second copy that can disagree. The
+            # document id is the id -- no duplicate "id" field.
             record = {
-                "id": doc_id,
                 "subject": q["subject"],
                 "topic": q.get("topic") or "Mixed",
                 "question": q["question"],
@@ -811,8 +889,15 @@ def generate_quiz(req: GenerateRequest, current_user: dict = Depends(enforce_wri
     first, topped up from the built-in reviewed bank. If the
     database holds fewer than the mode target, the honest partial
     set is served and ``message`` says so; nothing is invented.
-    ``pyq`` serves real built-in bank questions of that year;
-    ``coaching`` style generation is closed (410).
+    ``pyq`` serves real built-in bank questions of that year.
+    ``coaching`` keeps the old Start Practice option working the
+    same way for the student, but the paper is a 25-question modal
+    set drawn from the subject's reviewed database questions
+    (approved Firestore pool first, built-in bank top-up) -- no AI
+    generation and no claim that it is any coaching institute's
+    paper. The legacy ``topic="coaching_<name>"`` value is accepted
+    for compatibility and ignored: it never filters the set and is
+    never reflected in the title or message.
 
     Response contract: {sessionId, quizTitle, message, subject,
     mode, total, expiresAtEpoch, questions: [{id, question,
@@ -823,17 +908,21 @@ def generate_quiz(req: GenerateRequest, current_user: dict = Depends(enforce_wri
     mode = req.mode
     uid = current_user["uid"]
 
-    if mode == "coaching":
-        raise HTTPException(
-            status_code=410,
-            detail=(
-                "Coaching-style AI generation is closed. Practice "
-                "questions now load from the reviewed question "
-                "bank database."
-            ),
-        )
     year = None
-    if mode == "pyq":
+    if mode == "coaching":
+        # Legacy frontend payload: topic="coaching_<institute>".
+        # Validate its shape, then ignore the value entirely -- the
+        # modal set comes from the subject database, and no
+        # institute name is claimed or reflected back.
+        coaching_topic = (req.topic or "").strip()
+        if coaching_topic and coaching_topic != "random" and not (
+            re.fullmatch(
+                r"coaching_[A-Za-z0-9][A-Za-z0-9 _&.'()-]{0,80}",
+                coaching_topic,
+            )
+        ):
+            raise HTTPException(status_code=400, detail="Invalid topic")
+    elif mode == "pyq":
         match = re.fullmatch(r"pyq_(\d{4})", (req.topic or "").strip())
         if not match or not (1900 <= int(match.group(1)) <= 2100):
             raise HTTPException(
@@ -847,7 +936,13 @@ def generate_quiz(req: GenerateRequest, current_user: dict = Depends(enforce_wri
         ):
             raise HTTPException(status_code=400, detail="Invalid topic")
 
-    target = 5 if mode == "quick" else 30 if mode == "full" else 10
+    # Coaching modal paper = one subject paper, 25 questions.
+    target = (
+        5 if mode == "quick"
+        else 30 if mode == "full"
+        else 25 if mode == "coaching"
+        else 10
+    )
     topic = (
         req.topic.strip()
         if mode == "topic" and req.topic and req.topic != "random"
@@ -898,10 +993,11 @@ def generate_quiz(req: GenerateRequest, current_user: dict = Depends(enforce_wri
                     continue
                 if topic and entry.get("topic") != topic:
                     continue
-                valid = _valid_bank_question(entry)
+                # Precomputed normalized row: no per-request
+                # re-validation of the whole subject slice.
+                valid = _bank_serving_row(entry)
                 if valid is None:
                     continue
-                valid["id"] = entry["id"]
                 valid["subject"] = subject
                 bank_rows.append(valid)
             random.SystemRandom().shuffle(bank_rows)
@@ -924,18 +1020,31 @@ def generate_quiz(req: GenerateRequest, current_user: dict = Depends(enforce_wri
     title = (
         f"{subject} - {year} Bank Questions"
         if mode == "pyq"
+        else f"{subject} - Modal Paper Practice"
+        if mode == "coaching"
         else f"{subject} - {topic} Practice"
         if topic
         else f"{subject} - {mode.title()} Practice"
     )
-    message = (
-        f"Loaded {len(out)} reviewed questions from the question "
-        "bank database."
-        if len(out) >= target
-        else f"Loaded {len(out)} reviewed questions from the "
-             "question bank database -- that is all the database "
-             "holds for this selection right now."
-    )
+    if mode == "coaching":
+        message = (
+            f"Loaded {len(out)} reviewed questions from the "
+            "question bank database for this modal paper."
+            if len(out) >= target
+            else f"Loaded {len(out)} reviewed questions from the "
+                 "question bank database for this modal paper -- "
+                 "that is all the database holds for this subject "
+                 "right now."
+        )
+    else:
+        message = (
+            f"Loaded {len(out)} reviewed questions from the question "
+            "bank database."
+            if len(out) >= target
+            else f"Loaded {len(out)} reviewed questions from the "
+                 "question bank database -- that is all the database "
+                 "holds for this selection right now."
+        )
     return {
         "sessionId": session_id,
         "subject": subject,
@@ -973,7 +1082,8 @@ def bank_quiz(req: BankQuizRequest, current_user: dict = Depends(enforce_write_r
                    "Please try again later.",
         )
     try:
-        bank = mock_bank.load_bank()
+        # Prebuilt (subject, year) slice: no whole-bank scan.
+        bank = mock_bank.bank_slice(req.subject, year=req.year)
     except Exception:
         logger.exception("Built-in question bank unavailable")
         raise HTTPException(
@@ -984,20 +1094,16 @@ def bank_quiz(req: BankQuizRequest, current_user: dict = Depends(enforce_write_r
 
     out: List[Dict[str, Any]] = []
     for entry in bank:
-        if entry.get("subject") != req.subject:
-            continue
-        if entry.get("year") != req.year:
-            continue
-        valid = _valid_bank_question(entry)
+        valid = _bank_serving_row(entry)
         if valid is None:
-            # load_bank() already validates; this is belt-and-braces
-            # so a malformed row can never be served or scored.
+            # The bank already validates at load; this is
+            # belt-and-braces so a malformed row can never be
+            # served or scored.
             logger.warning(
                 "Skipping malformed built-in bank question %s",
                 entry.get("id"),
             )
             continue
-        valid["id"] = entry["id"]
         valid["subject"] = req.subject
         out.append(valid)
 
@@ -1121,7 +1227,7 @@ def quiz_check(req: QuizCheckRequest, current_user: dict = Depends(enforce_write
             "questionId": req.questionId,
             "selectedIndex": req.selectedIndex,
             "correctIndex": correct_index,
-            "correctAnswer": question.get("correctAnswer"),
+            "correctAnswer": _stored_correct_answer(question),
             "isCorrect": req.selectedIndex == correct_index,
             "explanation": question.get("explanation"),
             "hint": question.get("hint"),
@@ -1252,7 +1358,7 @@ def quiz_submit(req: QuizSubmitRequest, current_user: dict = Depends(enforce_wri
                 "topic": q.get("topic"),
                 "selectedIndex": selected,
                 "correctIndex": correct_index,
-                "correctAnswer": q.get("correctAnswer"),
+                "correctAnswer": _stored_correct_answer(q),
                 "isCorrect": is_correct,
                 "hint": q.get("hint"),
                 "explanation": q.get("explanation"),
@@ -1408,7 +1514,11 @@ def offline_result(req: OfflineResultRequest, current_user: dict = Depends(enfor
                 status_code=400,
                 detail="Selected option index is out of range.",
             )
-        correct_index = options.index(q["correctAnswer"])
+        # Precomputed at bank load; options.index is only a
+        # fallback for a row the index could not normalize.
+        correct_index = mock_bank.correct_index(answer.questionId)
+        if correct_index is None:
+            correct_index = options.index(q["correctAnswer"])
         is_correct = selected is not None and selected == correct_index
         correct += 1 if is_correct else 0
         subjects.add(q.get("subject") or "General")
@@ -1506,9 +1616,10 @@ def _lookup_question_details(client, question_id: str):
     just because details cannot be resolved.
     """
     try:
-        for entry in mock_bank.load_bank():
-            if entry.get("id") == question_id:
-                return _valid_bank_question(entry)
+        # O(1) served-bank index instead of a whole-bank scan.
+        entry = mock_bank.served_entry(question_id)
+        if entry is not None:
+            return _bank_serving_row(entry)
     except Exception:
         logger.exception("Built-in bank unavailable for bookmark")
     try:
@@ -1650,10 +1761,9 @@ def record_progress(req: ProgressRequest, current_user: dict = Depends(enforce_w
     # serving to others).
     question = None
     try:
-        for entry in mock_bank.load_bank():
-            if entry.get("id") == req.questionId:
-                question = _valid_bank_question(entry)
-                break
+        entry = mock_bank.served_entry(req.questionId)
+        if entry is not None:
+            question = _bank_serving_row(entry)
     except Exception:
         logger.exception("Built-in bank unavailable for record-progress")
     if question is None:
