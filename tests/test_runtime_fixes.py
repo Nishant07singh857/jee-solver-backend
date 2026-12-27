@@ -69,22 +69,12 @@ def test_generate_quiz_no_answer_key_and_session_stored(client, db):
     assert all("answer_index" in q for q in session["questions"])
 
 
-def test_generate_quiz_llm_path_ids_not_null_no_key(client, db):
-    from app.api.v1.endpoints import questions
 
-    payload = [{
-        "question": f"Q{i}?", "options": ["a", "b", "c", "d"],
-        "answer_index": 2, "topic": "Optics",
-        "hint": "h", "explanation": "e",
-    } for i in range(5)]
-    fake = {"provider": "nemotron", "data": {"choices": [
-        {"message": {"content": json.dumps(payload)}}]}}
-    with mock.patch.object(questions, "_llm_call", return_value=fake):
-        body = _generate_quiz(client)
+def test_generate_quiz_database_path_ids_not_null_no_key(client, db):
+    body = _generate_quiz(client)
     assert all(q["id"] for q in body["questions"])
     assert all("answer_index" not in q for q in body["questions"])
-    # Background save kept the same ids in the shared pool.
-    assert {q["id"] for q in body["questions"]} <= set(db.store["questions"])
+    assert all("correctAnswer" not in q for q in body["questions"])
 
 
 def test_quiz_submit_scores_reveals_and_progress_once(client, db):
@@ -180,38 +170,16 @@ def test_quiz_submit_other_user_unknown_expired_and_bad_answers(client, db):
     assert "userProgress" not in db.store or not db.store["userProgress"]
 
 
-def test_rag_mock_test_no_key_and_submit_via_session(client, db):
-    from app.api.v1.endpoints import rag_features
 
-    payload = [{
-        "question": f"Q{i}?", "options": ["a", "b", "c", "d"],
-        "answer_index": 1, "hint": "h", "explanation": "e",
-    } for i in range(3)]
-    with mock.patch.object(
-        rag_features, "generate_text", return_value=json.dumps(payload)
-    ):
-        resp = client.post(
-            "/api/v1/rag/generate-mock-test",
-            json={"subject": "Physics", "chapter": "Optics",
-                  "num_questions": 3},
-            headers=USER1,
-        )
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["sessionId"] and body["total"] == 3
-    for q in body["questions"]:
-        assert q["id"]
-        for field in ANSWER_FIELDS:
-            assert field not in q
+def test_rag_mock_test_closed_database_mock_instead(client, db):
     resp = client.post(
-        "/api/v1/questions/quiz-submit",
-        json={"sessionId": body["sessionId"], "answers": [
-            {"questionId": q["id"], "selectedIndex": 1}
-            for q in body["questions"]]},
+        "/api/v1/rag/generate-mock-test",
+        json={"subject": "Physics", "chapter": "Optics",
+              "num_questions": 3},
         headers=USER1,
     )
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["correct"] == 3
+    assert resp.status_code == 410, resp.text
+    assert "question bank" in resp.text
 
 
 def test_record_progress_client_claim_cannot_farm(client, db):
@@ -293,62 +261,48 @@ def test_invalid_uploads_do_not_eat_llm_budget(client, db, monkeypatch):
         assert resp.status_code == 429
 
 
+
 def test_validation_422_does_not_eat_llm_budget(client, db, monkeypatch):
-    _seed_bank(db)
-    monkeypatch.setenv("LLM_RATE_LIMIT_MAX_REQUESTS", "4")
-    monkeypatch.setenv("LLM_RATE_LIMIT_HEAVY_WEIGHT", "4")
+    from app.api.v1.endpoints import mentor
+
+    monkeypatch.setenv("LLM_RATE_LIMIT_MAX_REQUESTS", "1")
     monkeypatch.delenv("REDIS_URL", raising=False)
     for _ in range(3):
         resp = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Biology", "mode": "quick"},
+            "/api/v1/mentor/ask",
+            json={"query": 123},
             headers=USER1,
         )
         assert resp.status_code == 422
-    # The one heavy call the budget allows still works.
-    assert _generate_quiz(client)["total"] == 5
-    resp = client.post(
-        "/api/v1/questions/generate-quiz",
-        json={"subject": "Physics", "mode": "quick"}, headers=USER1,
-    )
-    assert resp.status_code == 429
+    with mock.patch.object(mentor, "generate_text", return_value="jawab"):
+        resp = client.post(
+            "/api/v1/mentor/ask", json={"query": "why?"}, headers=USER1
+        )
+        assert resp.status_code == 200, resp.text
+        resp = client.post(
+            "/api/v1/mentor/ask", json={"query": "why?"}, headers=USER1
+        )
+        assert resp.status_code == 429
 
 
-def test_explanation_bucket_separate_from_llm(client, db, monkeypatch):
-    from app.api.v1.endpoints import questions
 
+def test_explanation_and_chat_closed_no_llm_budget(client, db, monkeypatch):
     monkeypatch.setenv("LLM_RATE_LIMIT_MAX_REQUESTS", "1")
-    monkeypatch.setenv("EXPLANATION_RATE_LIMIT_MAX_REQUESTS", "3")
     monkeypatch.delenv("REDIS_URL", raising=False)
-    fake = {"provider": "groq", "data": {"choices": [
-        {"message": {"content": "because"}}]}}
-    with mock.patch.object(questions, "_llm_call", return_value=fake):
-        # Spend the whole shared LLM budget on chat.
-        assert client.post("/api/v1/questions/chat",
-                           json={"doubt": "why?"},
-                           headers=USER1).status_code == 200
-        assert client.post("/api/v1/questions/chat",
-                           json={"doubt": "why?"},
-                           headers=USER1).status_code == 429
-        # Explanations still work (own bucket)...
-        for _ in range(3):
-            resp = client.post(
-                "/api/v1/questions/generate-explanation",
-                json={"question": "Q?", "options": ["a", "b"]},
-                headers=USER1,
-            )
-            assert resp.status_code == 200, resp.text
-        # ...until their own ceiling, with a bucket-true message.
+    for _ in range(3):
         resp = client.post(
             "/api/v1/questions/generate-explanation",
             json={"question": "Q?", "options": ["a", "b"]},
             headers=USER1,
         )
-        assert resp.status_code == 429
-        assert "explanations" in resp.json()["detail"]
+        assert resp.status_code == 410, resp.text
+        resp = client.post(
+            "/api/v1/questions/chat",
+            json={"doubt": "why?"},
+            headers=USER1,
+        )
+        assert resp.status_code == 410, resp.text
 
-
-# ---------- Battle refresh orphan ----------
 
 def test_matchmake_while_playing_returns_same_battle(client, db):
     first = client.post("/api/v1/users/battle/matchmake", json={},
@@ -384,8 +338,13 @@ def test_firestore_indexes_quiz_results_and_friends():
     # (dashboard/progress/results/revision).
     assert ("quizResults", (("userId", "ASCENDING"),
                             ("completedAt", "DESCENDING"))) in declared
+    # mistakeBank 2-field index removed: prefix of the 3-field
+    # (userId, mastered, nextReviewDate) index, pure duplicate cost.
     assert ("mistakeBank", (("userId", "ASCENDING"),
-                            ("mastered", "ASCENDING"))) in declared
+                            ("mastered", "ASCENDING"))) not in declared
+    assert ("mistakeBank", (("userId", "ASCENDING"),
+                            ("mastered", "ASCENDING"),
+                            ("nextReviewDate", "ASCENDING"))) in declared
     # quizSessions (uid, status) was removed (DB-14): no query
     # uses it (doc-id get only), so it was pure index cost.
     assert ("quizSessions", (("uid", "ASCENDING"),

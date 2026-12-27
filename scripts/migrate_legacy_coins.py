@@ -51,9 +51,26 @@ def process_users(db, apply: bool) -> dict:
         print(f"{action} users/{doc.id}: +{amount} legacy coins "
               f"-> jeeCoins={updates['jeeCoins']}")
         if apply:
-            db.collection("users").document(doc.id).set(
-                updates, merge=True
-            )
+            # Transactional re-read + plan: a concurrent coin award
+            # or API-side migration between scan and write must not
+            # be overwritten or double-merged.
+            from firebase_admin import firestore
+
+            from app.core.firestore_txn import txn_get
+
+            ref = db.collection("users").document(doc.id)
+
+            @firestore.transactional
+            def work(transaction):
+                fresh = txn_get(transaction, ref)
+                fresh_updates = plan_legacy_coin_migration(
+                    (fresh.to_dict() or {}) if fresh.exists else {}
+                )
+                if fresh_updates:
+                    transaction.set(ref, fresh_updates, merge=True)
+                return fresh_updates
+
+            work(db.transaction())
     return summary
 
 

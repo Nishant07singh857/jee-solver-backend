@@ -175,38 +175,30 @@ def test_mentor_uses_token_uid_and_mocked_llm(client):
 
 # ---------- Rate limit ----------
 
+
 def test_llm_rate_limit_429_per_user(client, monkeypatch):
-    from app.api.v1.endpoints import questions
+    from app.api.v1.endpoints import mentor
 
     monkeypatch.setenv("LLM_RATE_LIMIT_MAX_REQUESTS", "3")
     monkeypatch.setenv("LLM_RATE_LIMIT_WINDOW_SECONDS", "600")
-    fake_llm = mock.MagicMock(
-        return_value={
-            "provider": "groq",
-            "data": {"choices": [{"message": {"content": "mocked reply"}}]},
-        }
-    )
-    with mock.patch.object(questions, "_llm_call", fake_llm):
+    with mock.patch.object(mentor, "generate_text", return_value="jawab"):
         for _ in range(3):
             resp = client.post(
-                "/api/v1/questions/chat",
-                json={"doubt": "why?"},
+                "/api/v1/mentor/ask",
+                json={"query": "why?"},
                 headers=USER1,
             )
-            assert resp.status_code == 200
+            assert resp.status_code == 200, resp.text
         resp = client.post(
-            "/api/v1/questions/chat", json={"doubt": "why?"}, headers=USER1
+            "/api/v1/mentor/ask", json={"query": "why?"}, headers=USER1
         )
         assert resp.status_code == 429
         assert "Rate limit" in resp.json()["detail"]
-        # A different user has a separate bucket.
         resp = client.post(
-            "/api/v1/questions/chat", json={"doubt": "why?"}, headers=USER2
+            "/api/v1/mentor/ask", json={"query": "why?"}, headers=USER2
         )
         assert resp.status_code == 200
 
-
-# ---------- Route inventory: only / and health are public ----------
 
 def _dependency_calls(dependant):
     calls = []
@@ -236,7 +228,7 @@ def test_route_inventory_all_protected_except_root_and_health():
     # mock/start, mock/submit (P2); mock-claim kept as retired 410.
     # +5 battle, +3 assessment (P3); +4 notifications (L20),
     # +1 metrics (L19).
-    assert len(protected) == 54, protected  # +quiz-submit, +bank-quiz, +notifications/read-all (sweep), +offline-result (milan), +5 admin panel routes, +auth/logout, +admin undo, +mock/mistake-reason
+    assert len(protected) == 56, protected  # +admin import + bulk-review
     assert "/api/v1/auth/signup" not in protected + public
 
 
@@ -250,18 +242,16 @@ def test_llm_routes_have_rate_limit_dependency():
 
     # P2 weighted limits: heavy routes (quiz generation, vision,
     # multi-call RAG) carry the heavy dependency, the rest standard.
+    # AI sirf JARVIS + photo scanning: heavy = photo routes only,
+    # standard = JARVIS mentor + its memory. Generation routes
+    # (generate-quiz/chat/explanation/rag-mock/flashcards) are
+    # database-only or closed and carry no LLM dependency.
     expected_heavy = {
-        "/api/v1/questions/generate-quiz",
         "/api/v1/solutions/solve-image",
-        "/api/v1/examiner/check-attempt",
-        "/api/v1/rag/generate-mock-test",
         "/api/v1/rag/photo-solve",
     }
     expected_standard = {
-        "/api/v1/questions/chat",
         "/api/v1/mentor/ask",
-        "/api/v1/rag/generate-flashcards",
-        "/api/v1/users/save-memory",
     }
     found_heavy, found_standard, found_light = set(), set(), set()
     for route in main.app.routes:
@@ -276,8 +266,7 @@ def test_llm_routes_have_rate_limit_dependency():
             found_light.add(route.path)
     assert found_heavy == expected_heavy
     assert found_standard == expected_standard
-    # Runtime F-2: explanations have their own generous bucket.
-    assert found_light == {"/api/v1/questions/generate-explanation"}
+    assert found_light == set()  # explanation generation closed
 
 
 # ---------- Fail-closed Firebase config ----------

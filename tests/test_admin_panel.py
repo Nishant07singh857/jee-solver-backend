@@ -66,10 +66,11 @@ def _seed_questions(db):
             "generatedAtEpoch": 1700000000,
         },
         "q_pending2": {
-            "subject": "Maths", "topic": "Algebra",
+            "subject": "Maths", "topic": "Trigonometry",
             "question": "Pending question two?",
             "options": ["w", "x", "y", "z"], "answer_index": 0,
-            "correctAnswer": "w", "source": "ai_generated",
+            "correctAnswer": "w", "explanation": "because w",
+            "source": "admin_import",
             "reviewStatus": "pending_review",
         },
         "q_approved": {

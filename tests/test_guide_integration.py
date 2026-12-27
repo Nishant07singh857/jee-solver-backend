@@ -20,11 +20,14 @@ def test_daily_battle_cap_truncates_and_resets_next_day():
         assert allowed == 50
 
 
+
 def test_ai_output_token_cap_bounds():
-    from app.api.v1.endpoints import questions
+    from app.core import ai_client
     with mock.patch.dict(os.environ, {"AI_MAX_OUTPUT_TOKENS": "999999"}):
-        assert questions._max_output_tokens() == 8192
+        assert ai_client._output_token_cap() == 8192
     with mock.patch.dict(os.environ, {"AI_MAX_OUTPUT_TOKENS": "junk"}):
-        assert questions._max_output_tokens() == 2048
+        assert ai_client._output_token_cap() == 2048
     with mock.patch.dict(os.environ, {"AI_MAX_OUTPUT_TOKENS": "512"}):
-        assert questions._max_output_tokens() == 512
+        assert ai_client._output_token_cap() == 512
+
+

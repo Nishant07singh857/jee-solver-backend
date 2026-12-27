@@ -47,7 +47,7 @@ def test_quiz_session_cleanup_field_and_submit_nulls_it(client, db):
     session_id = resp.json()["sessionId"]
     session = db.store["quizSessions"][session_id]
     assert session["cleanupExpiresAt"] is not None
-    assert session["expiresAt"] is not None
+    assert "expiresAt" not in session  # ek sach: cleanupExpiresAt only
 
     answers = [
         {"questionId": q["id"], "selectedIndex": 0}
@@ -63,7 +63,7 @@ def test_quiz_session_cleanup_field_and_submit_nulls_it(client, db):
     assert session["status"] == "submitted"
     # Submitted history must survive any TTL policy.
     assert session["cleanupExpiresAt"] is None
-    assert session["expiresAt"] is None
+    assert "expiresAt" not in session
     # Snapshot rows carry questionId now (dedupe/join key).
     result = db.store["quizResults"][f"qr_{session_id}"]
     assert result["questions"][0]["questionId"]
@@ -84,7 +84,7 @@ def test_mock_attempt_cleanup_and_submit_nulls_it(client, db):
     attempt = db.store["mockAttempts"][start["attemptId"]]
     assert attempt["status"] == "submitted"
     assert attempt["cleanupExpiresAt"] is None
-    assert attempt["expiresAt"] is None
+    assert "expiresAt" not in attempt
 
 
 def test_assessment_attempt_cleanup_and_submit_nulls_it(client, db):
@@ -101,7 +101,7 @@ def test_assessment_attempt_cleanup_and_submit_nulls_it(client, db):
     assert submit.status_code == 200, submit.text
     attempt = db.store["assessmentAttempts"][start["attemptId"]]
     assert attempt["cleanupExpiresAt"] is None
-    assert attempt["expiresAt"] is None
+    assert "expiresAt" not in attempt
 
 
 def test_battle_and_private_share_cleanup_then_finish_nulls(client, db):
@@ -128,9 +128,9 @@ def test_battle_and_private_share_cleanup_then_finish_nulls(client, db):
     private = db.store["battlePrivate"][battle_id]
     assert battle["status"] == "finished"
     assert battle["cleanupExpiresAt"] is None
-    assert battle["expiresAt"] is None
+    assert "expiresAt" not in battle
     assert private["cleanupExpiresAt"] is None
-    assert private["expiresAt"] is None
+    assert "expiresAt" not in private
 
 
 def test_cancelled_waiting_room_cleanup_on_both_docs(client, db):
@@ -294,7 +294,8 @@ def test_progress_write_stamps_kind(client, db):
     doc = db.store["userProgress"]["user1_Physics_Optics"]
     assert doc["kind"] == "topic_aggregate"
     marker = db.store["progressRecords"]["user1_q123"]
-    assert marker["cleanupExpiresAt"] == marker["expiresAt"]
+    assert marker["cleanupExpiresAt"] is not None
+    assert "expiresAt" not in marker
 
 
 def test_analytics_excludes_revision_docs(db):

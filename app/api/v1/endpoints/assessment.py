@@ -59,10 +59,11 @@ Contract (frontend assessment page builds on exactly this):
              subjectBreakdown }
 
 Storage: attempts in ``assessmentAttempts/{attemptId}`` (server-only
-collection; firestore.rules default-denies it for clients), latest
-summary + capped history (20) on ``users/{uid}`` as ``lastAssessment``
-/ ``assessmentHistory`` (protected fields in the rules -- clients
-cannot forge a diagnostic result).
+collection; firestore.rules default-denies it for clients) are the
+single source of truth. History is derived from submitted attempts
+(newest first, capped 20); legacy ``users/{uid}.lastAssessment`` /
+``assessmentHistory`` copies are read only as a fallback for
+pre-derivation rows and are no longer written.
 """
 
 from __future__ import annotations
@@ -253,11 +254,10 @@ def assessment_start(
             rng.shuffle(order)
             attempt["optionOrders"][question["id"]] = order
         # Abandoned-doc cleanup only (DB-02): TTL on
-        # cleanupExpiresAt; both nulled on submit.
-        attempt["expiresAt"] = datetime.fromtimestamp(
+        # cleanupExpiresAt only (no expiresAt twin); nulled on submit.
+        attempt["cleanupExpiresAt"] = datetime.fromtimestamp(
             attempt["expiresAtEpoch"], timezone.utc
         )
-        attempt["cleanupExpiresAt"] = attempt["expiresAt"]
         # Transactional claim (M10): concurrent starts race on the
         # claim doc; the loser returns the winner's attempt instead
         # of minting a second active attempt.
@@ -325,7 +325,6 @@ def assessment_submit(
         answers[answer.questionId] = answer.selectedIndex
     try:
         db = firestore.client()
-        user_ref = db.collection("users").document(uid)
         attempt_ref = db.collection("assessmentAttempts").document(
             request.attemptId
         )
@@ -469,31 +468,9 @@ def assessment_submit(
                 "results": results,
                 "submittedAtEpoch": submitted_at,
             }
-            summary = {
-                "attemptId": request.attemptId,
-                "submittedAtEpoch": submitted_at,
-                "total": total,
-                "correct": correct,
-                "incorrect": incorrect,
-                "unattempted": unattempted,
-                "score": score,
-                "maxScore": total * MARKS_CORRECT,
-                "accuracy": result["accuracy"],
-                "subjectBreakdown": breakdown,
-            }
-
-            user_doc = txn_get(transaction, user_ref)
-            user_data = (user_doc.to_dict() or {}) if user_doc.exists else {}
-            history = user_data.get("assessmentHistory")
-            history = history if isinstance(history, list) else []
-            history = [summary] + [
-                h for h in history
-                if isinstance(h, dict)
-                and h.get("attemptId") != request.attemptId
-            ]
-            # Attempt + user summary/history in one transaction: a
-            # repeat/concurrent submit cannot double-record history,
-            # and jeeCoins is deliberately never touched here.
+            # Single source of truth: the submitted attempt doc.
+            # History is derived from attempts on read; no duplicate
+            # summary copy is written onto the user doc any more.
             transaction.set(
                 attempt_ref,
                 {"status": "submitted",
@@ -501,14 +478,8 @@ def assessment_submit(
                  "result": result,
                  # Terminal (DB-02): submitted attempt is
                  # history, never TTL-deleted.
-                 "expiresAt": None,
+                 "expiresAt": firestore.DELETE_FIELD,
                  "cleanupExpiresAt": None},
-                merge=True,
-            )
-            transaction.set(
-                user_ref,
-                {"lastAssessment": summary,
-                 "assessmentHistory": history[:HISTORY_LIMIT]},
                 merge=True,
             )
             return result
@@ -528,21 +499,72 @@ def assessment_submit(
 def assessment_history(
     current_user: dict = Depends(enforce_read_rate_limit),
 ):
-    """Own latest assessment summary + capped history, newest first."""
+    """Own latest assessment summary + capped history, newest first.
+
+    Derived from submitted ``assessmentAttempts`` (the one source of
+    truth); legacy user-doc copies only fill gaps for attempts that
+    predate derivation, deduped by attemptId.
+    """
     uid = current_user["uid"]
     try:
         db = firestore.client()
-        user_doc = db.collection("users").document(uid).get()
-        data = (user_doc.to_dict() or {}) if user_doc.exists else {}
-        history = data.get("assessmentHistory")
-        history = history if isinstance(history, list) else []
-        last = data.get("lastAssessment")
+        summaries = []
+        seen = set()
+        query = (
+            db.collection("assessmentAttempts")
+            .where("uid", "==", uid)
+            .where("status", "==", "submitted")
+            .order_by("submittedAtEpoch", direction=firestore.Query.DESCENDING)
+            .limit(HISTORY_LIMIT)
+        )
+        for doc in query.stream():
+            data = doc.to_dict() or {}
+            result = data.get("result")
+            if not isinstance(result, dict):
+                continue
+            attempt_id = result.get("attemptId") or doc.id
+            if attempt_id in seen:
+                continue
+            seen.add(attempt_id)
+            summaries.append({
+                "attemptId": attempt_id,
+                "submittedAtEpoch": result.get(
+                    "submittedAtEpoch", data.get("submittedAtEpoch")),
+                "total": result.get("total"),
+                "correct": result.get("correct"),
+                "incorrect": result.get("incorrect"),
+                "unattempted": result.get("unattempted"),
+                "score": result.get("score"),
+                "maxScore": result.get("maxScore"),
+                "accuracy": result.get("accuracy"),
+                "subjectBreakdown": result.get("subjectBreakdown"),
+            })
+        if len(summaries) < HISTORY_LIMIT:
+            user_doc = db.collection("users").document(uid).get(
+                field_paths=["assessmentHistory", "lastAssessment"])
+            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
+            legacy = data.get("assessmentHistory")
+            legacy = legacy if isinstance(legacy, list) else []
+            last = data.get("lastAssessment")
+            if isinstance(last, dict):
+                legacy = [last] + legacy
+            for entry in legacy:
+                if not isinstance(entry, dict):
+                    continue
+                attempt_id = entry.get("attemptId")
+                if attempt_id in seen:
+                    continue
+                seen.add(attempt_id)
+                summaries.append(entry)
+            summaries.sort(
+                key=lambda h: h.get("submittedAtEpoch") or 0,
+                reverse=True,
+            )
+            summaries = summaries[:HISTORY_LIMIT]
         return {
             "success": True,
-            "lastAssessment": last if isinstance(last, dict) else None,
-            "assessmentHistory": [
-                h for h in history if isinstance(h, dict)
-            ][:HISTORY_LIMIT],
+            "lastAssessment": summaries[0] if summaries else None,
+            "assessmentHistory": summaries,
         }
     except HTTPException:
         raise

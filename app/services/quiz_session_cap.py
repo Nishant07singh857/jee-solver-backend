@@ -1,6 +1,6 @@
 """Per-user active quizSessions cap (DB-20).
 
-Every generate/bank/rag-mock call creates a session doc carrying the
+Every database-quiz/bank call creates a session doc carrying the
 full question set. Without a cap, abandoned in-progress sessions
 accumulate until TTL cleanup (an owner console step) removes them.
 
@@ -21,6 +21,8 @@ overshoot by the concurrency width; the next create trims back.
 import logging
 import time
 from datetime import datetime, timezone
+
+from firebase_admin import firestore
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +75,7 @@ def enforce_quiz_session_cap(client, uid: str, now: int = None) -> int:
                 {
                     "status": "expired",
                     "expiresAtEpoch": now,
-                    "expiresAt": cleanup_at,
+                    "expiresAt": firestore.DELETE_FIELD,
                     "cleanupExpiresAt": cleanup_at,
                 },
                 merge=True,

@@ -45,6 +45,6 @@ redis==8.2.1
 python-dotenv==1.2.2  # pip-audit PYSEC-2026-2270 fix
 python-multipart==0.0.31  # pip-audit fixes up to PYSEC-2026-3040
 requests==2.33.0  # pip-audit PYSEC-2026-2275 fix
-urllib3==2.8.0  # pip-audit fixes up to PYSEC-2026-4177  # imported directly (Retry) in questions.py
+urllib3==2.8.0  # pip-audit fixes up to PYSEC-2026-4177  # imported directly (Retry) in app/core/ai_client.py
 Pillow==13.0.0  # exact pin (P3): reproducible installs; CVE-2026-137940 has no fixed release yet, see header
 sentry-sdk==3.1.0  # env-gated error tracking (SENTRY_DSN); imported only when DSN set

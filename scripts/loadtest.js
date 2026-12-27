@@ -1,23 +1,23 @@
 // JEE Solver — k6 load test (QA review, 2026-12-23)
 //
-// ⚠️  CHETAABNI / WARNING — PAID API:
+// ⚠️  CHETAABNI / WARNING — AI QUOTA:
 //   The AI scenario below calls a REAL Nemotron/Groq-backed route
-//   (POST /api/v1/questions/chat). Every request costs real money /
+//   (POST /api/v1/mentor/ask, JARVIS). Every request burns free-tier
 //   quota on whichever API key the target backend is configured
 //   with, and it also burns the test user's LLM rate-limit budget
 //   (default 20 units / 10 min / user — see app/core/rate_limit.py).
 //   It is therefore DISABLED by default. Only enable it
 //   (INCLUDE_AI=1) against a LOCAL or staging backend whose AI keys
-//   are mock/test keys, or when you deliberately accept the bill.
-//   NEVER point INCLUDE_AI=1 at production with a paid key.
+//   are mock/test keys, or when you deliberately accept the quota use.
+//   NEVER point INCLUDE_AI=1 at production casually.
 //
 // What this covers (the read-heavy paths a launch spike hits first):
 //   1. GET  /api/v1/health                  (public liveness)
 //   2. GET  /api/v1/questions/topics        (auth, read bucket)
 //   3. GET  /api/v1/users/leaderboard       (auth, read bucket 300/min/user)
-//   4. POST /api/v1/questions/chat          (auth, LLM bucket) — opt-in only
+//   4. POST /api/v1/mentor/ask              (auth, LLM bucket) — opt-in only
 //
-// Auth: topics/leaderboard/chat require a Firebase ID token. Pass a
+// Auth: topics/leaderboard/mentor require a Firebase ID token. Pass a
 // THROWAWAY test account's token via env — never a real user's, and
 // never commit it:
 //   BASE_URL=http://localhost:8000 ID_TOKEN=<test-token> k6 run scripts/loadtest.js
@@ -25,7 +25,7 @@
 // a console warning), so the script is safe to smoke-run anywhere.
 //
 // Rate-limit reality check: leaderboard is limited per USER
-// (300/min), chat per user (20/10min). A single token therefore
+// (300/min), mentor per user (20/10min). A single token therefore
 // measures "one abusive user", not "1000 distinct users". For a
 // true multi-user test, rotate tokens: ID_TOKENS=tok1,tok2,... and
 // each VU picks one. 429s are counted separately (rate_limited
@@ -89,10 +89,10 @@ export const options = {
     },
     // Opt-in only (see warning at top). Tiny on purpose: this is a
     // latency probe of the AI path, not a quota bonfire. 1 req/5s
-    // for 1 minute = 12 paid calls worst case.
+    // for 1 minute = 12 AI calls worst case.
     ...(INCLUDE_AI
       ? {
-          ai_chat_probe: {
+          ai_mentor_probe: {
             executor: 'constant-arrival-rate',
             rate: 1,
             timeUnit: '5s',
@@ -114,7 +114,7 @@ export const options = {
     // the custom handling below only if tokens rotate — with one
     // token expect failures once 300/min/user is exhausted.
     'http_req_duration{scenario:reads}': ['p(95)<800', 'p(99)<2000'],
-    // AI path is provider-bound (backend timeout 60s): p95 < 15s
+    // AI path is provider-bound (backend AI deadline 25s): p95 < 15s
     // is a sanity bar, not a promise. Only evaluated when enabled.
     ...(INCLUDE_AI
       ? { 'http_req_duration{scenario:ai}': ['p(95)<15000'] }
@@ -190,31 +190,28 @@ export function readScenario() {
 }
 
 export function aiScenario() {
-  // Reached only when INCLUDE_AI=1. See the paid-API warning at
+  // Reached only when INCLUDE_AI=1. See the AI-quota warning at
   // the top of this file before enabling.
   if (TOKENS.length === 0) {
     sleep(1);
     return;
   }
   const res = record(http.post(
-    `${BASE_URL}/api/v1/questions/chat`,
+    `${BASE_URL}/api/v1/mentor/ask`,
     JSON.stringify({
-      doubt: 'Load test probe: why is acceleration zero at constant velocity?',
-      question: '',
-      correctAnswer: '',
-      options: [],
+      query: 'Load test probe: why is acceleration zero at constant velocity?',
     }),
     {
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      tags: { name: 'POST /api/v1/questions/chat' },
-      timeout: '70s', // backend LLM timeout is 60s; don't cut early
+      tags: { name: 'POST /api/v1/mentor/ask' },
+      timeout: '35s', // backend AI deadline is 25s; don't cut early
     },
   ));
   check(res, {
     // 429 = per-user LLM budget exhausted (expected with one
-    // token after ~20 calls/10min); 200 = real paid answer.
-    'chat 200 or 429': (r) => r.status === 200 || r.status === 429,
-    'chat has reply': (r) => r.status !== 200 || typeof r.json('reply') === 'string',
+    // token after ~20 calls/10min); 200 = real AI answer.
+    'mentor 200 or 429': (r) => r.status === 200 || r.status === 429,
+    'mentor has response': (r) => r.status !== 200 || typeof r.json('response') === 'string',
   });
 }
 
@@ -222,7 +219,7 @@ export function handleSummary(data) {
   const lines = [
     '',
     '=== JEE Solver load test summary ===',
-    `Target: ${BASE_URL}  AI scenario: ${INCLUDE_AI ? 'ON (paid calls!)' : 'off'}`,
+    `Target: ${BASE_URL}  AI scenario: ${INCLUDE_AI ? 'ON (AI quota!)' : 'off'}`,
     `Tokens: ${TOKENS.length} (1 token = 1 rate-limit bucket; rotate for multi-user)`,
   ];
   const rl = data.metrics.rate_limited_responses;

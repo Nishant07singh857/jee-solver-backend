@@ -6,10 +6,6 @@
 # catches anything this hook misses (hook not enabled, --no-verify).
 set -eu
 
-staged=$(git diff --cached --name-only --diff-filter=ACM)
-[ -z "$staged" ] && exit 0
-
-# Filenames with spaces are not expected in this repo; word
-# splitting is the portable way to pass the staged list.
-# shellcheck disable=SC2086
-exec python3 scripts/check_secrets.py $staged
+# NUL-delimited so filenames with spaces survive intact.
+git diff --cached --name-only -z --diff-filter=ACM |
+  xargs -0 -r python3 scripts/check_secrets.py

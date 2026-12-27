@@ -64,7 +64,7 @@ def test_mock_bank_invalid_year_rejected(tmp_path, monkeypatch):
 # ---------- provider payload shape ----------
 
 def test_extract_text_empty_provider_shapes():
-    from app.api.v1.endpoints.questions import _extract_text
+    from app.core.ai_client import extract_text as _extract_text
 
     assert _extract_text({"provider": "groq", "data": {"choices": []}}) == ""
     assert _extract_text({"provider": "nemotron",
@@ -174,20 +174,18 @@ def _png_bytes():
 
 
 def test_ai_not_configured_is_503_not_500(client, db):
-    from app.api.v1.endpoints import examiner, rag_features, solutions
+    from app.api.v1.endpoints import solutions
     from app.core.ai_client import AINotConfigured
 
     def _raise(*args, **kwargs):
         raise AINotConfigured("no key")
 
-    with mock.patch.object(examiner, "generate_text", _raise):
-        resp = client.post(
-            "/api/v1/examiner/check-attempt",
-            files={"file": ("q.png", _png_bytes(), "image/png")},
-            data={"subject": "Physics"},
-            headers=USER1,
-        )
-        assert resp.status_code == 503, resp.text
+    resp = client.post(
+        "/api/v1/examiner/check-attempt",
+        files={"file": ("q.png", _png_bytes(), "image/png")},
+        headers=USER1,
+    )
+    assert resp.status_code == 410, resp.text  # examiner AI closed
     with mock.patch.object(solutions, "generate_text", _raise):
         resp = client.post(
             "/api/v1/solutions/solve-image",
@@ -195,14 +193,13 @@ def test_ai_not_configured_is_503_not_500(client, db):
             headers=USER1,
         )
         assert resp.status_code == 503, resp.text
-    with mock.patch.object(rag_features, "generate_text", _raise):
-        resp = client.post(
-            "/api/v1/rag/generate-mock-test",
-            json={"subject": "Physics", "chapter": "Optics",
-                  "num_questions": 3},
-            headers=USER1,
-        )
-        assert resp.status_code == 503, resp.text
+    resp = client.post(
+        "/api/v1/rag/generate-mock-test",
+        json={"subject": "Physics", "chapter": "Optics",
+              "num_questions": 3},
+        headers=USER1,
+    )
+    assert resp.status_code == 410, resp.text  # AI generation closed
 
 
 # ---------- firestore.rules answer-key pool ----------

@@ -14,16 +14,12 @@ from firebase_admin import firestore
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from app.core.ai_memory import (
-    build_memory_merge_prompt,
     fallback_memory,
-    sanitize_memory_output,
     sanitize_untrusted_text,
 )
 from app.core.auth import require_same_uid
 from app.core.cache import cache_get, cache_invalidate, cache_set, ttl_from_env
-from app.core.ai_client import AINotConfigured, generate_text
 from app.core.rate_limit import (
-    enforce_llm_rate_limit,
     enforce_read_rate_limit,
     enforce_write_rate_limit,
 )
@@ -88,27 +84,12 @@ def _daily_battle_award(user_data: dict, award: int, now: int):
 
 # Store catalog: prices AND availability live ONLY here. The client
 # sends an item_id; any client-sent price/cost is ignored, so a
-# tampered client cannot buy a 5000-coin item for 1 coin.
-#
-# Availability is honest (P2): an item is "available" only when the
-# feature it unlocks actually works and is enforced server-side.
-# - avatar_*: enforced by POST /users/profile/avatar (403 unless
-#   unlocked; the chosen avatar is stored server-side).
-# - premium_rag: mentor context-size enforcement is wired (mentor.py),
-#   but the RAG index is not in the repo/deployment, so premium would
-#   currently change nothing a user can see -> "coming_soon", purchase
-#   refused with 409 and no charge, until the owner deploys the index
-#   and flips status here.
-# - hard_mock: there is no separate harder question set (the bank
-#   is one JEE Main 2026 set, see app/services/mock_bank.py), so an
-#   "Advanced Mock"
-#   unlock would be selling a label -> "coming_soon", purchase refused
-#   with 409 and no charge. The enforcement gate already exists in
-#   POST /users/mock/start (difficulty="advanced" requires the unlock)
-#   for when a real advanced set lands.
-# Users who unlocked a coming_soon item before P2 keep it in
-# unlocked_items and it will work when the item becomes available;
-# no new sale of an unusable unlock happens.
+# tampered client cannot buy a 1000-coin item for 1 coin.
+# Only items whose feature actually works are listed: avatar_*
+# unlocks are enforced by POST /users/profile/avatar. The old
+# premium_rag / hard_mock "coming soon" items are removed from the
+# catalog entirely (owner decision) -- nothing is sold or promised
+# for a feature that does not exist.
 STORE_CATALOG = {
     "avatar_ninja": {
         "price": 500,
@@ -123,26 +104,6 @@ STORE_CATALOG = {
         "description": "Unlock the genius scientist profile avatar.",
         "status": "available",
         "kind": "avatar",
-    },
-    "premium_rag": {
-        "price": 2000,
-        "name": "Premium RAG Search",
-        "description": (
-            "Boost your JARVIS Mentor textbook context. Coming soon: "
-            "the textbook search index is not deployed yet."
-        ),
-        "status": "coming_soon",
-        "kind": "feature",
-    },
-    "hard_mock": {
-        "price": 5000,
-        "name": "Advanced Mock Test",
-        "description": (
-            "Unlock the Advanced mock test. Coming soon: the advanced "
-            "question set is not ready yet."
-        ),
-        "status": "coming_soon",
-        "kind": "feature",
     },
 }
 
@@ -693,20 +654,20 @@ def _ensure_battle_cleanup(battle: dict, private=None, now=None):
     """Stamp cleanup fields on legacy in-flight docs if missing."""
     now = time.time() if now is None else now
     if battle.get("status") in ("finished",):
-        battle["expiresAt"] = None
+        battle.pop("expiresAt", None)
         battle["cleanupExpiresAt"] = None
         if private is not None:
-            private["expiresAt"] = None
+            private.pop("expiresAt", None)
             private["cleanupExpiresAt"] = None
         return
     cleanup = battle.get("cleanupExpiresAt")
     if cleanup is None and battle.get("status") != "cancelled":
         cleanup = _battle_cleanup_time(battle, now)
         battle["cleanupExpiresAt"] = cleanup
-        battle.setdefault("expiresAt", cleanup)
+        battle.pop("expiresAt", None)
     if private is not None and private.get("cleanupExpiresAt") is None:
         private["cleanupExpiresAt"] = cleanup
-        private.setdefault("expiresAt", cleanup)
+        private.pop("expiresAt", None)
 
 
 def _finish_battle(transaction, db, battle_id, battle, winner_uid,
@@ -770,13 +731,13 @@ def _finish_battle(transaction, db, battle_id, battle, winner_uid,
     # Terminal (DB-02): finished battle + its private twin are
     # history; cleanup must never delete either (orphan/private
     # leak and lost coin-claim verification otherwise).
-    battle["expiresAt"] = None
+    battle.pop("expiresAt", None)
     battle["cleanupExpiresAt"] = None
     transaction.set(db.collection("battles").document(battle_id), battle)
     if private is not None:
         # Caller already read/mutated the private doc: write it
         # once, whole, with cleanup nulled.
-        private["expiresAt"] = None
+        private.pop("expiresAt", None)
         private["cleanupExpiresAt"] = None
         transaction.set(
             db.collection("battlePrivate").document(battle_id), private
@@ -784,7 +745,8 @@ def _finish_battle(transaction, db, battle_id, battle, winner_uid,
     else:
         transaction.set(
             db.collection("battlePrivate").document(battle_id),
-            {"expiresAt": None, "cleanupExpiresAt": None},
+            {"expiresAt": firestore.DELETE_FIELD,
+             "cleanupExpiresAt": None},
             merge=True,
         )
     # In-memory only (set after the doc write): the caller notifies
@@ -962,13 +924,14 @@ def _cancel_waiting_room(db, battle_id: str) -> None:
                 time.time() + BATTLE_CANCELLED_CLEANUP_SECONDS,
                 timezone.utc,
             )
-            data["expiresAt"] = cleanup
+            data.pop("expiresAt", None)
             data["cleanupExpiresAt"] = cleanup
             transaction.set(ref, data)
             # Private twin shares the cleanup time: no orphan.
             transaction.set(
                 db.collection("battlePrivate").document(battle_id),
-                {"expiresAt": cleanup, "cleanupExpiresAt": cleanup},
+                {"expiresAt": firestore.DELETE_FIELD,
+                 "cleanupExpiresAt": cleanup},
                 merge=True,
             )
 
@@ -1178,9 +1141,6 @@ def battle_matchmake(
             # Abandoned-doc cleanup only (DB-02): TTL on
             # cleanupExpiresAt, shared with battlePrivate so
             # neither orphans; both nulled when finished.
-            "expiresAt": datetime.fromtimestamp(
-                now + BATTLE_CLEANUP_SECONDS, timezone.utc
-            ),
             "cleanupExpiresAt": datetime.fromtimestamp(
                 now + BATTLE_CLEANUP_SECONDS, timezone.utc
             ),
@@ -1191,7 +1151,6 @@ def battle_matchmake(
             "questions": private_questions,
             "answers": {},
             "createdAtEpoch": now,
-            "expiresAt": battle["expiresAt"],
             "cleanupExpiresAt": battle["cleanupExpiresAt"],
         })
         db.collection("battles").document(battle_id).set(battle)
@@ -1446,12 +1405,12 @@ def battle_leave(
                 cleanup = datetime.fromtimestamp(
                     now + BATTLE_CANCELLED_CLEANUP_SECONDS, timezone.utc
                 )
-                battle["expiresAt"] = cleanup
+                battle.pop("expiresAt", None)
                 battle["cleanupExpiresAt"] = cleanup
                 transaction.set(battle_ref, battle)
                 transaction.set(
                     db.collection("battlePrivate").document(battle_id),
-                    {"expiresAt": cleanup,
+                    {"expiresAt": firestore.DELETE_FIELD,
                      "cleanupExpiresAt": cleanup},
                     merge=True,
                 )
@@ -1480,8 +1439,8 @@ def battle_leave(
 def store_catalog(current_user: dict = Depends(enforce_read_rate_limit)):
     """Server catalog + this user's unlock state (render from this).
 
-    The frontend must not hardcode prices/availability: ``status`` is
-    "available" or "coming_soon", ``unlocked`` is the server record.
+    The frontend must not hardcode prices/availability: every listed
+    item is "available", ``unlocked`` is the server record.
     Balance shown includes any pending legacy merge; the GET
     itself writes nothing.
     """
@@ -1530,9 +1489,8 @@ def store_purchase(request: StorePurchase, current_user: dict = Depends(enforce_
     """Buy a store item with server-side price, balance check and unlock.
 
     Price/availability come only from STORE_CATALOG; buying an
-    already-unlocked item charges nothing; a coming_soon item is
-    refused (409) and never charged -- we do not sell unlocks whose
-    feature does not work yet.
+    already-unlocked item charges nothing; an unlisted item is
+    refused (400) and never charged.
     """
     uid = require_same_uid(current_user, request.uid)
     item = STORE_CATALOG.get(request.item_id)
@@ -1570,11 +1528,6 @@ def store_purchase(request: StorePurchase, current_user: dict = Depends(enforce_
                     "newBalance": current,
                     "unlocked_items": unlocked,
                 }
-            if item["status"] != "available":
-                raise HTTPException(
-                    status_code=409,
-                    detail="This item is coming soon and cannot be purchased yet.",
-                )
             if current < price:
                 raise HTTPException(
                     status_code=400, detail="Not enough JEE Coins for this item."
@@ -1752,7 +1705,6 @@ def _mock_start_response(attempt_id: str, attempt: dict,
 # student ka chuna mistakeReason hi sach hai, suggestion kabhi usey
 # overwrite nahi karta. Thresholds frontend lib/mistakeReason.js se
 # milte hain.
-MISTAKE_REASONS = ("concept", "calculation", "time", "silly")
 # 20s se kam mein galat = padha hi nahi theek se (silly/rushed).
 MISTAKE_FAST_SECONDS = 20
 # Budget (180s) ka dugna kha kar bhi galat = samay mein phansa.
@@ -1890,28 +1842,21 @@ def mock_start(
     A balanced sample of the bank: 25 questions per subject (75
     total, like an NTA paper) drawn at random from the 162-question
     JEE Main 2026 bank -- ``total`` says the real size plainly.
-    ``difficulty="advanced"`` is the hard_mock enforcement gate: 409
-    while that item is coming_soon, 403 without the unlock once it is
-    available.
+    ``difficulty="advanced"`` is closed (410): there is no separate
+    advanced question set, and the old hard_mock store item is gone.
     """
     request = request or MockStart()
     uid = require_same_uid(current_user, request.uid)
     try:
         db = firestore.client()
         if request.difficulty == "advanced":
-            item = STORE_CATALOG["hard_mock"]
-            if item["status"] != "available":
-                raise HTTPException(
-                    status_code=409,
-                    detail="The Advanced mock test is coming soon.",
-                )
-            user_doc = db.collection("users").document(uid).get()
-            data = (user_doc.to_dict() or {}) if user_doc.exists else {}
-            if not has_unlock(data, "hard_mock"):
-                raise HTTPException(
-                    status_code=403,
-                    detail="The Advanced mock test is locked. Unlock it in the store first.",
-                )
+            raise HTTPException(
+                status_code=410,
+                detail=(
+                    "Advanced mock is closed. Mocks load from the "
+                    "reviewed JEE Main question bank database."
+                ),
+            )
 
         # Resume an unexpired in-progress attempt instead of
         # minting a new one on every retry/refresh (M10). The
@@ -1989,9 +1934,8 @@ def mock_start(
             "createdAtEpoch": now,
             "expiresAtEpoch": expires_at,
             "durationSeconds": duration_seconds,
-            # Abandoned-doc cleanup only (DB-02); both nulled on
-            # submit so a submitted attempt is never TTL-deleted.
-            "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc),
+            # Abandoned-doc cleanup only (DB-02), cleanupExpiresAt
+            # only; nulled on submit so history is never TTL-deleted.
             "cleanupExpiresAt": datetime.fromtimestamp(
                 expires_at, timezone.utc
             ),
@@ -2246,7 +2190,7 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                     "result": result,
                     # Terminal (DB-02): submitted attempt/result
                     # history must never be TTL-deleted.
-                    "expiresAt": None,
+                    "expiresAt": firestore.DELETE_FIELD,
                     "cleanupExpiresAt": None,
                 },
                 merge=True,
@@ -2403,16 +2347,14 @@ def mock_claim_retired(current_user: dict = Depends(enforce_write_rate_limit)):
 
 
 @router.post("/save-memory")
-def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_rate_limit)):
-    """Save a weak topic to the authenticated user's AI memory.
+def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Save a weak topic to the authenticated user's JARVIS memory.
 
-    Stored prompt-injection defence (app/core/ai_memory.py): topic,
-    context, existing stored memory and the model's merged output are
-    all treated as untrusted data -- sanitised, JSON-isolated in the
-    merge prompt, and sanitised again before storage -- so crafted
-    text cannot become a standing instruction in later mentor calls.
-    Sync handler: Firestore + AI provider calls are blocking, FastAPI runs this
-    in the threadpool instead of stalling the event loop.
+    Deterministic merge only: AI is used solely for JARVIS replies
+    and photo scanning, never to rewrite stored memory. Topic,
+    context and existing stored memory are untrusted data and are
+    sanitised (app/core/ai_memory.py) so crafted text cannot become
+    a standing instruction in later mentor calls.
     """
     uid = require_same_uid(current_user, request.uid)
     safe_topic = sanitize_untrusted_text(request.topic, 200)
@@ -2430,35 +2372,15 @@ def save_memory(request: UpdateMemory, current_user: dict = Depends(enforce_llm_
             stored = (user_doc.to_dict() or {}).get("ai_memory", "")
             existing_memory = sanitize_untrusted_text(stored, 2000)
 
-        if existing_memory and (os.getenv("NVIDIA_API_KEY") or os.getenv("GROQ_API_KEY")):
-            try:
-                merged = generate_text(
-                    build_memory_merge_prompt(
-                        existing_memory, safe_topic, request.context
-                    )
-                )
-                new_memory = sanitize_memory_output(merged)
-            except Exception:
-                # Any AI provider failure (not only not-configured) falls
-                # back to the deterministic merge -- save-memory must
-                # not 500 because the merge model hiccuped (M19).
-                logger.exception("memory merge failed; using fallback")
-                new_memory = ""
-            if not new_memory:
-                # Model output was empty/unsafe: deterministic merge.
-                new_memory = sanitize_untrusted_text(
-                    f"{existing_memory} Weak in: {safe_topic}.", 2000
-                )
-        else:
-            new_memory = fallback_memory(safe_topic, request.context)
-            if existing_memory:
-                new_memory = sanitize_untrusted_text(
-                    f"{existing_memory} {new_memory}", 2000
-                )
+        new_memory = fallback_memory(safe_topic, request.context)
+        if existing_memory:
+            new_memory = sanitize_untrusted_text(
+                f"{existing_memory} {new_memory}", 2000
+            )
 
         def work(transaction):
-            # Compare-and-write: if another save landed while the LLM
-            # merge ran, append this topic to the freshest memory
+            # Compare-and-write: if another save landed meanwhile,
+            # append this topic to the freshest memory
             # instead of silently overwriting that save.
             fresh_doc = txn_get(transaction, user_ref)
             fresh = ""

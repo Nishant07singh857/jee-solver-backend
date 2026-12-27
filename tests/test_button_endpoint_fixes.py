@@ -12,7 +12,6 @@ from unittest import mock
 
 import pytest
 import requests
-from fastapi import HTTPException
 from PIL import Image
 
 from conftest import USER1_TOKEN, auth_header
@@ -51,7 +50,6 @@ def _corrupt_crc_png_bytes():
 
 UPLOAD_ENDPOINTS = [
     "/api/v1/solutions/solve-image",
-    "/api/v1/examiner/check-attempt",
     "/api/v1/rag/photo-solve",
 ]
 
@@ -71,14 +69,8 @@ def test_corrupt_crc_png_rejected_400_not_500(client, path):
 # ---------- 2. Provider failure is a clean 502, no leak ----------
 
 PROVIDER_FAILURE_CASES = [
-    ("flashcards", "/api/v1/rag/generate-flashcards", "rag_features",
-     {"json": {"subject": "Physics", "topic": "Optics", "count": 3}}),
-    ("mock-test", "/api/v1/rag/generate-mock-test", "rag_features",
-     {"json": {"subject": "Physics", "chapter": "Optics",
-               "num_questions": 3}}),
     ("photo-solve", "/api/v1/rag/photo-solve", "rag_features", "file"),
     ("solve-image", "/api/v1/solutions/solve-image", "solutions", "file"),
-    ("examiner", "/api/v1/examiner/check-attempt", "examiner", "file"),
 ]
 
 
@@ -125,49 +117,44 @@ _GROQ_OK = {"choices": [{"message": {"content": "ok"}}]}
 _NEMOTRON_OK = {"choices": [{"message": {"content": "ok"}}]}
 
 
-def test_llm_call_slow_provider_504_without_fallback(monkeypatch):
-    from app.api.v1.endpoints import questions
 
-    monkeypatch.setattr(questions, "_LLM_DEADLINE_SECONDS", 0.3)
+
+def test_llm_call_slow_provider_504_without_fallback(monkeypatch):
+    from app.core import ai_client
+
     calls = []
 
     def slow_post(url, headers=None, json=None, timeout=None):
         calls.append(timeout)
-        # Honour the timeout like requests does, then time out.
         time.sleep(timeout)
         raise requests.exceptions.Timeout(SECRET_MARKER)
 
     started = time.monotonic()
-    with mock.patch.object(questions.SESSION, "post", side_effect=slow_post):
-        with pytest.raises(HTTPException) as excinfo:
-            questions._llm_call("prompt", timeout_sec=120)
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=slow_post):
+        with pytest.raises(ai_client.AITimeout):
+            ai_client.chat_completion("prompt", timeout_seconds=0.3)
     elapsed = time.monotonic() - started
-    assert excinfo.value.status_code == 504
-    assert SECRET_MARKER not in excinfo.value.detail
-    # Nemotron timed out, Groq backup tried inside the SAME
-    # overall budget: two attempts, neither beyond the deadline.
     assert len(calls) == 2
     assert all(c <= 0.3 for c in calls)
     assert elapsed < 3
 
 
-def test_llm_call_late_success_is_504(monkeypatch):
-    from app.api.v1.endpoints import questions
 
-    monkeypatch.setattr(questions, "_LLM_DEADLINE_SECONDS", 0.3)
+def test_llm_call_late_success_is_504(monkeypatch):
+    from app.core import ai_client
 
     def late_post(url, headers=None, json=None, timeout=None):
-        time.sleep(0.6)  # Ignores the timeout, answers too late.
+        time.sleep(0.6)
         return _FakeResponse(_GROQ_OK)
 
-    with mock.patch.object(questions.SESSION, "post", side_effect=late_post):
-        with pytest.raises(HTTPException) as excinfo:
-            questions._llm_call("prompt")
-    assert excinfo.value.status_code == 504
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=late_post):
+        with pytest.raises(ai_client.AITimeout):
+            ai_client.chat_completion("prompt", timeout_seconds=0.3)
+
 
 
 def test_llm_call_fast_nemotron_failure_falls_back_to_groq():
-    from app.api.v1.endpoints import questions
+    from app.core import ai_client
 
     timeouts = []
     responses = [
@@ -182,77 +169,57 @@ def test_llm_call_fast_nemotron_failure_falls_back_to_groq():
             raise outcome
         return outcome
 
-    with mock.patch.object(questions.SESSION, "post", side_effect=fake_post):
-        result = questions._llm_call("prompt", timeout_sec=120)
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=fake_post):
+        result = ai_client.chat_completion("prompt", timeout_seconds=120)
     assert result["provider"] == "groq"
     assert len(timeouts) == 2
-    # One overall budget, hard-capped at the deadline even when the
-    # caller asks for 120s; the fallback only gets what remains.
-    assert timeouts[0] <= questions._LLM_DEADLINE_SECONDS
-    assert timeouts[1] <= questions._LLM_DEADLINE_SECONDS
+    assert all(c <= 25 for c in timeouts)
+
 
 
 def test_llm_call_both_providers_fail_502_no_leak():
-    from app.api.v1.endpoints import questions
+    from app.core import ai_client
 
     def failing_post(url, headers=None, json=None, timeout=None):
         raise requests.exceptions.ConnectionError(SECRET_MARKER)
 
-    with mock.patch.object(
-        questions.SESSION, "post", side_effect=failing_post
-    ):
-        with pytest.raises(HTTPException) as excinfo:
-            questions._llm_call("prompt")
-    assert excinfo.value.status_code == 502
-    assert SECRET_MARKER not in excinfo.value.detail
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=failing_post):
+        with pytest.raises(ai_client.AIUnavailable) as excinfo:
+            ai_client.chat_completion("prompt")
+    assert SECRET_MARKER not in str(excinfo.value)
+
 
 
 def test_llm_call_non_json_body_is_502(monkeypatch):
-    from app.api.v1.endpoints import questions
+    from app.core import ai_client
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
 
     def fake_post(url, headers=None, json=None, timeout=None):
         return _FakeResponse(ValueError(SECRET_MARKER))
 
-    with mock.patch.object(questions.SESSION, "post", side_effect=fake_post):
-        with pytest.raises(HTTPException) as excinfo:
-            questions._llm_call("prompt")
-    assert excinfo.value.status_code == 502
-    assert SECRET_MARKER not in excinfo.value.detail
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=fake_post):
+        with pytest.raises(ai_client.AIUnavailable) as excinfo:
+            ai_client.chat_completion("prompt")
+    assert SECRET_MARKER not in str(excinfo.value)
+
 
 
 def test_llm_session_has_no_transport_retry():
-    from app.api.v1.endpoints import questions
+    from app.core import ai_client
 
-    adapter = questions.SESSION.get_adapter("https://example.com")
+    adapter = ai_client._SESSION.get_adapter("https://example.com")
     assert adapter.max_retries.total == 0
 
 
-def test_chat_slow_provider_504_within_deadline(client, monkeypatch):
-    from app.api.v1.endpoints import questions
-
-    monkeypatch.setattr(questions, "_LLM_DEADLINE_SECONDS", 0.3)
-    calls = []
-
-    def slow_post(url, headers=None, json=None, timeout=None):
-        calls.append(timeout)
-        time.sleep(timeout)
-        raise requests.exceptions.Timeout(SECRET_MARKER)
-
-    started = time.monotonic()
-    with mock.patch.object(questions.SESSION, "post", side_effect=slow_post):
-        resp = client.post(
-            "/api/v1/questions/chat",
-            json={"doubt": "why?"},
-            headers=USER1,
-        )
-    elapsed = time.monotonic() - started
-    assert resp.status_code == 504, resp.text
-    assert resp.json()["code"] == "gateway_timeout"
-    assert SECRET_MARKER not in resp.text
-    assert len(calls) == 2  # Nemotron + Groq, one shared budget
-    assert elapsed < 5
+def test_chat_is_closed_honest_410(client):
+    resp = client.post(
+        "/api/v1/questions/chat",
+        json={"doubt": "why?"},
+        headers=USER1,
+    )
+    assert resp.status_code == 410, resp.text
+    assert "JARVIS" in resp.text
 
 
 def test_photo_solve_two_calls_share_one_deadline(client, monkeypatch):
@@ -285,32 +252,19 @@ def test_photo_solve_two_calls_share_one_deadline(client, monkeypatch):
     assert elapsed < 5
 
 
-def test_generate_quiz_attempt_loop_bounded_by_deadline(
-    client, monkeypatch
-):
-    from app.api.v1.endpoints import questions
 
-    monkeypatch.setattr(questions, "_LLM_DEADLINE_SECONDS", 0.4)
-    calls = []
-
-    def slow_bad_json(prompt, timeout_sec=None, force_json=False,
-                      min_output_tokens=0):
-        calls.append(timeout_sec)
-        time.sleep(0.3)
-        return {"provider": "nemotron", "data": {"choices": [
-            {"message": {"content": "not json at all"}}]}}
-
+def test_generate_quiz_loads_from_database_no_ai(client):
     started = time.monotonic()
-    with mock.patch.object(questions, "_llm_call", side_effect=slow_bad_json):
-        resp = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Physics", "mode": "quick", "topic": "random"},
-            headers=USER1,
-        )
+    resp = client.post(
+        "/api/v1/questions/generate-quiz",
+        json={"subject": "Physics", "mode": "quick", "topic": "random"},
+        headers=USER1,
+    )
     elapsed = time.monotonic() - started
-    # The deadline, not the 3-attempt cap, stops the loop: a 504
-    # well inside the frontend timeout instead of 3 slow attempts.
-    assert resp.status_code == 504, resp.text
-    assert resp.json()["code"] == "gateway_timeout"
-    assert len(calls) <= 2
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total"] == 5
+    assert "database" in body["message"]
     assert elapsed < 5
+
+

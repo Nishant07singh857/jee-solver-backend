@@ -291,47 +291,32 @@ def test_record_progress_requires_auth_and_valid_input(client):
 
 # ---------- generate-quiz: retry cap, no infinite loop ----------
 
-def test_generate_quiz_stops_after_retry_cap_on_bad_json(client):
-    from app.api.v1.endpoints import questions
 
-    calls = {"n": 0}
-
-    def always_bad_json(prompt, timeout_sec=180, force_json=False, min_output_tokens=0):
-        calls["n"] += 1
-        return {"provider": "nemotron", "data": {"choices": [
-            {"message": {"content": "not json at all"}}]}}
-
-    with mock.patch.object(questions, "_llm_call", side_effect=always_bad_json):
-        resp = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Physics", "mode": "quick", "topic": "random"},
-            headers=USER1,
-        )
-    assert resp.status_code == 502
-    assert calls["n"] == 3  # capped, not an infinite loop
+def test_generate_quiz_topic_loads_bank_questions(client):
+    resp = client.post(
+        "/api/v1/questions/generate-quiz",
+        json={"subject": "Physics", "mode": "topic", "topic": "Optics"},
+        headers=USER1,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total"] >= 3
+    assert all(q["topic"] == "Optics" for q in body["questions"])
+    assert "database" in body["message"]
 
 
-def test_generate_quiz_succeeds_with_valid_json(client):
-    from app.api.v1.endpoints import questions
 
-    payload = [{"question": f"Q{i}?", "options": ["a", "b", "c", "d"],
-                "answer_index": 0, "topic": "Optics",
-                "hint": "h", "explanation": "e"} for i in range(5)]
-    import json as _json
-    fake = {"provider": "nemotron", "data": {"choices": [
-        {"message": {"content": _json.dumps(payload)}}]}}
-    with mock.patch.object(questions, "_llm_call", return_value=fake) as llm:
-        resp = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Physics", "mode": "quick", "topic": "random"},
-            headers=USER1,
-        )
-    assert resp.status_code == 200
+def test_generate_quiz_quick_serves_five_database_questions(client):
+    resp = client.post(
+        "/api/v1/questions/generate-quiz",
+        json={"subject": "Physics", "mode": "quick", "topic": "random"},
+        headers=USER1,
+    )
+    assert resp.status_code == 200, resp.text
     assert len(resp.json()["questions"]) == 5
-    assert llm.call_count == 1
+    for q in resp.json()["questions"]:
+        assert "correctAnswer" not in q and "answer_index" not in q
 
-
-# ---------- Input validation: 422, never 500 ----------
 
 def test_chat_wrong_type_is_422_not_500(client):
     for payload in ({"doubt": 123}, {"doubt": ["why?"]},

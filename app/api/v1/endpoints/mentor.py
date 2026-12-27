@@ -48,12 +48,6 @@ def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
     try:
         # Fetch AI Memory from Firebase
         memory_context = ""
-        # premium_rag store unlock enforcement (P2): unlocked users
-        # get a larger textbook context. The item stays
-        # coming_soon in the store until the RAG index is deployed
-        # (rag_brain is None without it), so today this only takes
-        # effect for pre-P2 unlock holders on a deployment that
-        # actually has the index.
         rag_chunks = 2
         if uid:
             db = firestore.client()
@@ -61,13 +55,6 @@ def _ask_mentor_sync(query: str, uid: Optional[str]) -> dict:
             user_doc = user_ref.get()
             if user_doc.exists:
                 data = user_doc.to_dict() or {}
-                unlocked = data.get("unlocked_items")
-                # Type-check: a stored string "premium_rag" must not
-                # pass a substring membership test (M19).
-                if isinstance(unlocked, list) and "premium_rag" in [
-                    item for item in unlocked if isinstance(item, str)
-                ]:
-                    rag_chunks = 5
                 # Stored memory is untrusted data (it may predate the
                 # rules / sanitisation): sanitise + data-block it so
                 # it can never act as a standing instruction.

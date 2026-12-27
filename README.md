@@ -1,10 +1,12 @@
 # JEE Solver — Backend API
 
 FastAPI backend for the JEE Solver web app (the frontend lives in its
-own repository, `jee-solver-frontend`). It provides AI doubt solving,
-quiz generation, a voice mentor, photo-based solving/examining,
-progress analytics from the student's real data, and a server-side
-coin economy (battles, store, mock tests, streaks, leaderboard).
+own repository, `jee-solver-frontend`). AI is used only for the
+JARVIS voice mentor and photo scanning; every practice/mock
+question loads from the reviewed question-bank database. It also
+provides progress analytics from the student's real data and a
+server-side coin economy (battles, store, mock tests, streaks,
+leaderboard).
 
 This README describes what the code actually does today, including
 the parts that are limited or not finished yet — see
@@ -12,11 +14,11 @@ the parts that are limited or not finished yet — see
 
 ## What it does
 
-- **AI endpoints** (Nemotron VL main, Groq backup):
-  AI-generated practice quizzes, step-by-step explanations, doubt
-  chat, JARVIS voice mentor (Hinglish replies), photo doubt solver,
-  handwritten-solution examiner, NCERT-style mock/flashcard
-  generation, and a per-student AI memory summary.
+- **AI sirf JARVIS + photo scanning** (Nemotron VL main, Groq
+  backup): JARVIS voice mentor (Hinglish replies) aur photo doubt
+  solver. AI question/explanation/chat/examiner/flashcard
+  generation band hai — purane raaste imaandaar 410 dete hain,
+  sawal hamesha reviewed database bank se load hote hain.
 - **Analytics from real data**: `/progress/*` and `/ml/*` aggregate
   the student's actual `quizResults` / `userProgress` records. A
   student with no data gets an explicit empty state
@@ -36,24 +38,25 @@ the parts that are limited or not finished yet — see
   the public battle document and send answer indexes.
 - **Assessment diagnostic**: `POST /api/v1/users/assessment/start`
   + `/submit` (+ `GET /assessment/history`) run a server-scored
-  diagnostic on the same 29-question bank: subject-wise breakdown
+  diagnostic on the reviewed question bank: subject-wise breakdown
   and weak topics, **no coins**, no rank/percentile claim.
 - **Server-scored mock test**: `POST /api/v1/users/mock/start`
   returns questions **without** the answer key; `POST
   /api/v1/users/mock/submit` scores them (+4 correct / −1 incorrect /
   0 unattempted) and awards `50 + 2 × correct` coins, at most once
   per attempt and once per user per UTC day. The current question
-  bank is the existing **29 questions** (Physics 13, Chemistry 8,
-  Maths 8) in `app/data/mock_question_bank.json` — not a full
-  75-question NTA paper yet. No percentile is computed (there is no
+  bank is **162 served questions** (Physics 60, Chemistry 60,
+  Maths 42 — har JEE Main syllabus unit ke 3) in
+  `app/data/mock_question_bank.json` (165 rows total, 3
+  Advanced-only kabhi serve nahi hote). Roz 100 naye sawal admin
+  import + review se judte hain (docs/DATABASE.md). No percentile is computed (there is no
   cohort data to compute one from).
 - **Store with enforced unlocks**: `GET /api/v1/users/store/catalog`
   is the source of truth for prices, availability and the user's
   unlocks. Avatar unlocks are enforced by
   `POST /api/v1/users/profile/avatar` (403 unless unlocked).
-  `premium_rag` and `hard_mock` are **Coming Soon** in the catalog
-  and cannot be purchased (409, no charge) until their features
-  actually work — see limitations.
+  Catalog mein sirf asal available items hain; jo feature hai
+  nahi, woh becha ya vaada nahi hota.
 - **Auth & abuse controls**: every API route except `/` and
   `/api/v1/health` requires a verified Firebase ID token; the uid
   always comes from the token. AI routes are rate-limited per user
@@ -236,16 +239,16 @@ require `Authorization: Bearer <Firebase ID token>`.
 | Area | Routes |
 |---|---|
 | Questions | `GET /questions/topics`, `POST /questions/generate-quiz`, `POST /questions/bank-quiz`, `POST /questions/quiz-submit`, `POST /questions/generate-explanation`, `POST /questions/chat`, `POST /questions/record-progress` |
-| Solutions / Examiner | `POST /solutions/solve-image`, `POST /examiner/check-attempt` (image upload) |
+| Photo scanning | `POST /solutions/solve-image`, `POST /rag/photo-solve` (image upload); `POST /examiner/check-attempt` band (410) |
 | Mentor | `POST /mentor/ask` |
-| RAG features | `POST /rag/generate-mock-test`, `POST /rag/photo-solve`, `POST /rag/generate-flashcards` |
+| Band AI generation | `POST /rag/generate-mock-test`, `POST /rag/generate-flashcards`, `POST /questions/chat`, `POST /questions/generate-explanation` — sab imaandaar 410 |
 | Progress / ML | `GET /progress/overall/{uid}`, `/progress/weekly/{uid}`, `/progress/topic-heatmap/{uid}`, `/progress/subject/{uid}`, `GET /ml/performance-analysis/{uid}`, `/ml/recommendations/{uid}` |
 | Users / economy | `POST /users/session/sync`, `POST /users/update-coins`, `GET /users/store/catalog`, `POST /users/store/purchase`, `POST /users/profile/avatar`, `POST /users/mock/start`, `POST /users/mock/submit`, `POST /users/save-memory`, `GET /users/leaderboard`, `POST /users/update-streak` |
 | Battle | `POST /users/battle/matchmake`, `GET /users/battle/{battle_id}`, `POST /users/battle/{battle_id}/answer`, `POST /users/battle/{battle_id}/advance`, `POST /users/battle/{battle_id}/leave` |
 | Assessment | `POST /users/assessment/start`, `POST /users/assessment/submit`, `GET /users/assessment/history` |
 | Notifications | `GET /users/notifications`, `POST /users/notifications/{id}/read`, `GET`+`PUT /users/notification-preferences` |
 | Ops | `GET /health`, `GET /ready`, `GET /metrics` (operator) |
-| Admin | `GET /admin/overview`, `GET /admin/questions/review`, `POST /admin/questions/{id}/approve`, `POST /admin/questions/{id}/reject`, `GET /admin/users` (admin claim / allowlist) |
+| Admin | `GET /admin/overview`, `GET /admin/questions/review`, `POST /admin/questions/import` (roz 100), `POST /admin/questions/{id}/approve\|reject\|undo`, `POST /admin/questions/bulk-review`, `GET /admin/users` (admin claim / allowlist) |
 | Auth | `POST /auth/logout` (revokes own refresh tokens server-side) |
 
 The old client-asserted `POST /users/mock-claim` is retired: it
@@ -253,9 +256,9 @@ returns `410` and awards nothing. Use the mock start/submit flow.
 
 ## Known limitations
 
-- **Mock/assessment bank is 29 questions**, not 75; the Advanced
-  (`hard_mock`) mock and Premium RAG store items are Coming Soon
-  and not purchasable yet.
+- **Bank 162 served sawal hai** (har syllabus unit ke 3); full
+  75-question paper ke liye mock bank se sample karta hai, aur
+  roz ke import se bank badhta hai.
 - **RAG/textbook search is off by default**: the FAISS index and its
   heavy dependencies (`langchain`, `faiss-cpu`, …) are not in this
   repo/`requirements.txt`, so mentor/RAG endpoints run without
@@ -269,7 +272,7 @@ returns `410` and awards nothing. Use the mock start/submit flow.
   waiting rooms expire after 60 seconds.
 - **Answer lookup:** mock/assessment/battle start responses never
   send the answer key and scoring/coins are server-decided, but
-  the same 29 questions ship with answers in the frontend bundle
+  the same 162 served questions ship with answers in the frontend bundle
   for client-scored practice/offline modes, so answers can be
   looked up there. Practice/offline award no coins or rewards, so
   the lookup cannot earn anything by itself; a server-only

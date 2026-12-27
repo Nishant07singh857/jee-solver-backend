@@ -1,0 +1,88 @@
+# Database schema — ek sach, ek thikana
+
+Firestore hi ek database hai. Har fact ka ek hi thikana hai;
+doosri jagah copy sirf tab jab woh derived cache ho aur yahan
+likha ho. Dohra data saaf karne ke liye owner-run script:
+`scripts/dedupe_migration.py` (dry-run default, `--apply` se
+write, pehle backup — BACKUP.md).
+
+## Sawal bank (do thikane, ek sach)
+
+- **Sach:** `app/data/mock_question_bank.json` — 165 rows,
+  162 served (Physics 60, Chemistry 60, Maths 42; har JEE Main
+  syllabus unit ke 3 sawal, 54 units). 3 rows
+  `jee-advanced-only` hain, kabhi serve nahi hote.
+- **Offline copy:** frontend `data/{physics,chemistry,maths}Questions.json`
+  wahi 162 served sawal hain (offline practice ke liye, jawab
+  samet — jaana-boojha tradeoff: client bundle se jawab dikh
+  sakta hai, par scoring/coins hamesha server tay karta hai).
+  Bank badle toh dono taraf ginati/ID milao; drift test fail
+  karega.
+- **Firestore pool:** `questions` collection — admin import
+  (roz 100 tak, `POST /admin/questions/import`) se aaye sawal,
+  `pending_review` quarantine mein, approve ke baad hi serve.
+  Dedupe key: `contentHash` (subject + normalized question).
+  Jawab ka ek sach: `answer_index`. `correctAnswer` text twin
+  store nahi hota.
+
+## Collections
+
+| Collection | Doc id | Writer | Canonical fields / notes |
+|---|---|---|---|
+| `users/{uid}` | uid | client (profile allowlist) + backend (economy) | `displayName` ek naam field (`name` legacy, migration hatata hai); `jeeCoins` ek balance (`stats.jeeCoins` legacy, coin migration); `ai_memory` JARVIS memory; assessment history yahan nahi — `assessmentAttempts` sach hai |
+| `questions` | content-hash id | backend (admin import) | `subject, topic (syllabus unit), question, options[4], answer_index, hint, explanation, difficulty, source, reviewStatus, contentHash`; client kabhi nahi padhta (answer key) |
+| `quizSessions` | session id | backend | server-held key + `expiresAtEpoch` (logic) + `cleanupExpiresAt` (TTL) |
+| `quizResults` | result id | backend only | `userId, completedAt, source: server`; client create band (forge-proof) |
+| `userProgress` | `{uid}_…` | backend counters + client revision flags | `kind: aggregate|revision` |
+| `userBookmarks/{uid}` | uid | client + backend | har key `{bookmarkedAtEpoch}`; legacy `true/false` migration canonical karta hai |
+| `mistakeBank` | `{uid}_{questionId}` | client (rules owner-check) | dedupe id deterministic; `userId, questionId, mastered, reviewCount, nextReviewDate` |
+| `battles` / `battlePrivate` | battle id | backend | public state / answer key alag; public doc mein key kabhi nahi |
+| `mockAttempts` / `assessmentAttempts` | attempt id | backend | key + score server par; history ka sach yahi hai |
+| `mockClaims` / `assessmentClaims` / `matchmakingClaims` | uid | backend | per-user active slot pointer; agla start overwrite karta hai, TTL nahi (history pointer hai) |
+| `coinAwards` | award id | backend | once-only coin ledger |
+| `storePurchases` | purchase id | backend | purchase ledger |
+| `progressRecords` | record id | backend | server-verified progress marker |
+| `notifications` | `n_<hex>` | backend | `uid, read, createdAtEpoch, channels, deliveryStatus` (derived) |
+
+## Ek sach wale field niyam
+
+- Expiry: logic/API ke liye `expiresAtEpoch`, TTL ke liye
+  `cleanupExpiresAt`. Purana `expiresAt` twin code ab likhta
+  nahi; migration purana hatata hai. **TTL policy sirf
+  `cleanupExpiresAt` par, `expiresAt` par kabhi nahi.**
+- Jawab: sirf `answer_index`. Naam: sirf `displayName`.
+  Coins: sirf `jeeCoins`.
+- Derived cache (jaana-boojha, sach nahi): notification
+  `deliveryStatus` (`channels` se), leaderboard in-process
+  cache, mock response ke `amountAwarded`/`coinsAwarded`
+  (response twin, store nahi hota).
+
+## Indexes (`firestore.indexes.json`)
+
+Har composite index asal query se juda hai; prefix-dohra index
+nahi rakha (jaise `mistakeBank (userId, mastered)` 3-field
+index ka prefix tha, hataya). Console mein publish owner ka
+kaam hai — DEPLOYMENT.md dekho.
+
+## TTL (`cleanupExpiresAt` par hi)
+
+`quizSessions`, `mockAttempts`, `assessmentAttempts`,
+`battles`, `battlePrivate` (in-flight par set, terminal par
+null), `notifications` (180 din), `progressRecords` (90 din).
+Claims collections par TTL nahi. Bina `cleanupExpiresAt` wale
+purane doc TTL se kabhi nahi hatte — migration/backfill owner
+verify kare.
+
+## Roz 100 sawal ka raasta
+
+1. Admin `POST /api/v1/admin/questions/import` — ek call mein
+   100 tak, har row validate (subject, syllabus-unit topic,
+   4 alag options, ek jawab), dohra content-hash se rukta hai,
+   galat row `{index, reason}` mein wapas (sawal text echo
+   nahi hota).
+2. Sab `pending_review` quarantine mein — student ko kabhi
+   serve nahi hote.
+3. Admin review queue (`GET /admin/questions/review`) se
+   approve/reject/undo (bulk-review bhi), audit stamp ke saath.
+4. Approved sawal database quiz (`POST /questions/generate-quiz`)
+   pool se pehle serve hote hain, built-in bank top-up karta hai.

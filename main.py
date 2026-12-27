@@ -22,6 +22,7 @@ from app.core.firebase_init import init_firebase
 from app.core.ai_client import (
     AI_NOT_CONFIGURED_DETAIL,
     AI_UNAVAILABLE_DETAIL,
+    ai_configured,
     sanitize_provider_detail,
 )
 from app.core.rate_limit import (
@@ -548,7 +549,6 @@ _SAFE_5XX_DETAILS = frozenset({
     AI_NOT_CONFIGURED_DETAIL,
     AI_UNAVAILABLE_DETAIL,
     "AI timed out, please try again",
-    "AI examiner is unavailable right now. Please try again later.",
     "AI solver is unavailable right now. Please try again later.",
     "Mentor is unavailable right now. Please try again.",
     "Analytics data is temporarily unavailable. Please try again later.",
@@ -571,7 +571,7 @@ async def http_exception_handler(
         # message must not land a key in logs either).
         logger.error(
             "HTTP %s on %s %s: %s",
-            exc.status_code, request.method, request.url.path,
+            exc.status_code, request.method, _safe_path(request.url.path),
             sanitize_provider_detail(exc.detail),
         )
         return JSONResponse(
@@ -613,7 +613,7 @@ async def validation_exception_handler(
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     logger.exception(
-        "Unhandled error on %s %s", request.method, request.url.path
+        "Unhandled error on %s %s", request.method, _safe_path(request.url.path)
     )
     return JSONResponse(
         status_code=500,
@@ -787,9 +787,7 @@ def readiness_check(request: Request):
             checks["redis"] = "error"
             ok = False
     # AI key sirf maujoodgi: value kabhi response/log mein nahi.
-    checks["aiKeyConfigured"] = (
-        "ok" if (os.getenv("NVIDIA_API_KEY", "").strip() or os.getenv("GROQ_API_KEY", "").strip()) else "missing"
-    )
+    checks["aiKeyConfigured"] = "ok" if ai_configured() else "missing"
     body = {
         "status": "ready" if ok else "not_ready",
         "checks": checks,

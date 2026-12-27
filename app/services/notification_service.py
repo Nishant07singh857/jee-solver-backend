@@ -275,7 +275,6 @@ def create_notification(
         "read": False,
         "readAtEpoch": None,
         "createdAtEpoch": int(time.time()),
-        "expiresAt": datetime.now(timezone.utc) + timedelta(seconds=NOTIFICATION_TTL_SECONDS),
         "cleanupExpiresAt": datetime.now(timezone.utc) + timedelta(seconds=NOTIFICATION_TTL_SECONDS),
         "idempotencyKey": idempotency_key,
         "channels": channels,

@@ -1,7 +1,6 @@
 """Minimal admin backend (operator panel API).
 
-There is no admin UI in the frontend yet; this is the server surface
-an admin panel (or curl) drives. Every route sits behind the usual
+The frontend admin panel (/admin) drives this surface. Every route sits behind the usual
 router-level auth in main.py, a per-handler rate limit, and the
 shared admin gate (``app.core.auth.require_admin``: ``admin`` custom
 claim ``is True`` or uid in ``ADMIN_ALLOWED_UIDS`` /
@@ -17,8 +16,8 @@ Routes:
        ``unavailable`` -- never replaced with a made-up number.
   GET  /api/v1/admin/questions/review?limit=
        The quarantined AI question pool (``questions`` docs with
-       ``reviewStatus == "pending_review"``; see
-       questions.enrich_and_save_questions), answer key included --
+       ``reviewStatus == "pending_review"`` from the import
+       endpoint below), answer key included --
        the reviewer cannot judge a question without it, and this
        surface is admin-only.
   POST /api/v1/admin/questions/{question_id}/approve | /reject
@@ -34,6 +33,10 @@ Routes:
        ``pending_review``, reason cleared, undo audit stamped
        (``reviewUndoneBy``/``reviewUndoneAt``/``reviewUndoneAtEpoch``
        + ``lastReviewAction``). Idempotent on an already-pending row.
+  POST /api/v1/admin/questions/import
+       Daily question intake (up to 100 per call): validated,
+       deduped by content hash, stored quarantined as
+       pending_review -- never served until approved above.
   GET  /api/v1/admin/users?limit=&offset=
        Bounded user list projected to non-sensitive fields only
        (uid, displayName, email if the doc has one, jeeCoins,
@@ -46,7 +49,7 @@ import time
 from datetime import datetime
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from firebase_admin import firestore
 
 from app.core.auth import require_admin
@@ -206,6 +209,7 @@ def admin_overview(
 @router.get("/questions/review")
 def admin_questions_review(
     limit: int = Query(default=50, ge=1, le=MAX_REVIEW_LIMIT),
+    cursor: str | None = Query(default=None, max_length=128),
     current_user: dict = Depends(enforce_read_rate_limit),
 ):
     require_admin(current_user)
@@ -215,10 +219,19 @@ def admin_questions_review(
         # arbitrary window; generatedAtEpoch order would drop
         # legacy pending rows missing that field. Projection:
         # only reviewer fields (DB-06).
-        docs = (
+        query = (
             db.collection("questions")
             .where("reviewStatus", "==", "pending_review")
             .order_by("__name__")
+        )
+        if cursor:
+            if not _QUESTION_ID_RE.match(cursor):
+                raise HTTPException(
+                    status_code=400, detail="Invalid cursor.")
+            query = query.start_after(
+                db.collection("questions").document(cursor).get())
+        docs = (
+            query
             .select([
                 "subject", "topic", "difficulty", "question",
                 "options", "answer_index", "correctAnswer", "hint",
@@ -245,6 +258,9 @@ def admin_questions_review(
         "questions": questions,
         "count": len(questions),
         "limit": limit,
+        "nextCursor": (
+            questions[-1]["id"] if len(questions) == limit else None
+        ),
     }
 
 
@@ -261,6 +277,41 @@ def _clean_reason(reason):
     reason = reason.strip()
     return reason[:500] if reason else None
 
+
+def _approval_problem(data: dict):
+    """None if the row may serve, else why approval is refused.
+
+    No question reaches students without a verified answer key and
+    solution: subject/topic on the JEE Main 2026 syllabus, 4
+    distinct options, answer_index in range (or legacy correctAnswer
+    matching one option), non-empty explanation.
+    """
+    from app.services import mock_bank
+
+    subject = data.get("subject")
+    if subject not in mock_bank.SYLLABUS_UNITS:
+        return "subject is not Physics/Chemistry/Maths"
+    if data.get("topic") not in mock_bank.SYLLABUS_UNITS[subject]:
+        return "topic is not a JEE Main 2026 syllabus unit for this subject"
+    question = data.get("question")
+    if not isinstance(question, str) or not question.strip():
+        return "question text is empty"
+    options = data.get("options")
+    if (
+        not isinstance(options, list) or len(options) != 4
+        or any(not isinstance(o, str) or not o.strip() for o in options)
+        or len({o.strip().lower() for o in options}) != 4
+    ):
+        return "options must be 4 distinct non-empty texts"
+    answer_index = data.get("answer_index")
+    if isinstance(answer_index, bool) or not isinstance(answer_index, int)             or not (0 <= answer_index < 4):
+        legacy = data.get("correctAnswer")
+        if legacy not in options:
+            return "no valid answer key (answer_index / correctAnswer)"
+    explanation = data.get("explanation")
+    if not isinstance(explanation, str) or not explanation.strip():
+        return "explanation (solution) is missing"
+    return None
 
 def _review_question(question_id: str, decision: str, current_user: dict,
                      reason=None):
@@ -292,6 +343,15 @@ def _review_question(question_id: str, decision: str, current_user: dict,
                 )
             data = doc.to_dict() or {}
             previous = data.get("reviewStatus")
+            if decision == "approved" and previous != "approved":
+                # Gate the transition into serving; re-approving an
+                # already-approved legacy row stays idempotent.
+                problem = _approval_problem(data)
+                if problem:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Cannot approve: {problem}.",
+                    )
             if previous == decision and not (
                 # Re-rejecting with a new reason updates the audit
                 # reason instead of silently keeping the old one.
@@ -390,6 +450,185 @@ def admin_undo_question_review(
     return _review_question(
         question_id, "pending_review", current_user
     )
+
+
+class BulkReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Roz ke 100 sawal ek call mein approve/reject ho sakte hain.
+    questionIds: list[str] = Field(..., min_length=1, max_length=100)
+    decision: str = Field(..., pattern=r"^(approved|rejected|pending_review)$")
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/questions/bulk-review")
+def admin_bulk_review(
+    payload: BulkReviewRequest,
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    """Bulk approve/reject/undo (daily 100), per-id honest results.
+
+    Each id goes through the same transactional validation/audit
+    path as the single review endpoints; one bad id never blocks
+    or silently passes the rest.
+    """
+    require_admin(current_user)
+    results = []
+    for question_id in payload.questionIds:
+        try:
+            outcome = _review_question(
+                question_id, payload.decision, current_user,
+                reason=payload.reason,
+            )
+            results.append({
+                "id": question_id, "success": True,
+                "reviewStatus": outcome["reviewStatus"],
+                "alreadyInStatus": outcome["alreadyInStatus"],
+            })
+        except HTTPException as exc:
+            results.append({
+                "id": question_id, "success": False,
+                "statusCode": exc.status_code, "detail": exc.detail,
+            })
+    return {
+        "success": True,
+        "decision": payload.decision,
+        "reviewed": sum(1 for r in results if r["success"]),
+        "failed": sum(1 for r in results if not r["success"]),
+        "results": results,
+    }
+
+class ImportQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    subject: str = Field(..., pattern=r"^(Physics|Chemistry|Maths)$")
+    topic: str = Field(..., min_length=1, max_length=100)
+    question: str = Field(..., min_length=1, max_length=5000)
+    options: list[str] = Field(..., min_length=4, max_length=4)
+    # Exactly one key form: answer_index, or correctAnswer text
+    # matching one option. Stored canonically as answer_index only.
+    answer_index: StrictInt | None = Field(default=None, ge=0, le=3)
+    correctAnswer: str | None = Field(default=None, max_length=1000)
+    hint: str | None = Field(default=None, max_length=2000)
+    explanation: str | None = Field(default=None, max_length=10000)
+    difficulty: str | None = Field(default=None, max_length=50)
+
+
+class ImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Roz 100 sawal: one call carries a full day's intake.
+    questions: list[ImportQuestion] = Field(
+        ..., min_length=1, max_length=100
+    )
+    source: str = Field(
+        default="admin_import", min_length=1, max_length=50,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+
+
+@router.post("/questions/import")
+def admin_import_questions(
+    payload: ImportRequest,
+    current_user: dict = Depends(enforce_write_rate_limit),
+):
+    """Daily intake: validate + dedupe + quarantine for review.
+
+    Imported rows are NEVER served directly: they land as
+    reviewStatus="pending_review" and only the approve action
+    above puts them in front of students. Duplicates (same
+    subject + normalised question text, in this batch or already
+    pooled) are skipped, not duplicated. Invalid rows are named
+    by index with a reason; valid rows still import.
+    """
+    require_admin(current_user)
+    from app.api.v1.endpoints.questions import (
+        _content_hash,
+        _generated_id,
+        enrich_and_save_questions,
+    )
+    from app.services import mock_bank
+
+    valid = []
+    invalid = []
+    seen_hashes = set()
+    duplicates = 0
+    for index, item in enumerate(payload.questions):
+        topic = item.topic.strip()
+        if topic not in mock_bank.SYLLABUS_UNITS[item.subject]:
+            invalid.append({
+                "index": index,
+                "reason": "topic is not a JEE Main 2026 syllabus unit for this subject",
+            })
+            continue
+        options = [o.strip() for o in item.options]
+        if any(not o or len(o) > 1000 for o in options) or \
+                len({o.lower() for o in options}) != 4:
+            invalid.append({
+                "index": index,
+                "reason": "options must be 4 distinct non-empty texts",
+            })
+            continue
+        if (item.answer_index is None) == (item.correctAnswer is None):
+            invalid.append({
+                "index": index,
+                "reason": "give exactly one of answer_index or correctAnswer",
+            })
+            continue
+        if item.correctAnswer is not None:
+            answer = item.correctAnswer.strip()
+            if answer not in options:
+                invalid.append({
+                    "index": index,
+                    "reason": "correctAnswer is not one of the options",
+                })
+                continue
+            answer_index = options.index(answer)
+        else:
+            answer_index = item.answer_index
+        if not (item.explanation or "").strip():
+            invalid.append({
+                "index": index,
+                "reason": "explanation (solution) is required -- no question enters the database without answer + solution",
+            })
+            continue
+        question = item.question.strip()
+        content_hash = _content_hash(item.subject, question)
+        if content_hash in seen_hashes:
+            duplicates += 1
+            continue
+        seen_hashes.add(content_hash)
+        valid.append({
+            "id": _generated_id(item.subject, question),
+            "subject": item.subject,
+            "topic": topic,
+            "question": question,
+            "options": options,
+            "answer_index": answer_index,
+            "hint": (item.hint or "").strip() or None,
+            "explanation": (item.explanation or "").strip() or None,
+            "difficulty": (item.difficulty or "").strip() or "Medium",
+        })
+    saved = 0
+    if valid:
+        try:
+            saved = enrich_and_save_questions(
+                valid, source=payload.source
+            ) or 0
+        except Exception:
+            logger.exception("admin question import failed")
+            raise HTTPException(
+                status_code=503,
+                detail="Question import is unavailable right now. Please try again later.",
+            ) from None
+    duplicates += len(valid) - saved
+    return {
+        "success": True,
+        "received": len(payload.questions),
+        "imported": saved,
+        "duplicates": duplicates,
+        "invalid": invalid,
+        "reviewStatus": "pending_review",
+    }
 
 
 @router.get("/users")
