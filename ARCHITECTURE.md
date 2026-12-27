@@ -213,7 +213,7 @@ app/services/            analytics_service (real-data aggregation),
                          mock_bank (question bank loader),
                          coin_migration (legacy balance merge),
                          notification_service (in-app + outbox).
-app/data/                mock_question_bank.json — the 162-served-question bank (165 rows)
+app/data/                mock_question_bank.json — the 262-served-question bank (265 rows)
                          (Physics 13, Chemistry 8, Maths 8) shared by
                          mock/assessment/battle.
 tests/                   pytest suite; Firebase/Nemotron/Groq/Redis all

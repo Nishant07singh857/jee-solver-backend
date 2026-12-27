@@ -8,16 +8,19 @@ write, pehle backup — BACKUP.md).
 
 ## Sawal bank (do thikane, ek sach)
 
-- **Sach:** `app/data/mock_question_bank.json` — 165 rows,
-  162 served (Physics 60, Chemistry 60, Maths 42; har JEE Main
-  syllabus unit ke 3 sawal, 54 units). 3 rows
+- **Sach:** `app/data/mock_question_bank.json` — 265 rows,
+  262 served (Physics 94, Chemistry 93, Maths 75; har JEE Main
+  syllabus unit ke kam se kam 3 sawal, 54 units). 3 rows
   `jee-advanced-only` hain, kabhi serve nahi hote.
 - **Offline copy:** frontend `data/{physics,chemistry,maths}Questions.json`
-  wahi 162 served sawal hain (offline practice ke liye, jawab
+  wahi 262 served sawal hain (offline practice ke liye, jawab
   samet — jaana-boojha tradeoff: client bundle se jawab dikh
   sakta hai, par scoring/coins hamesha server tay karta hai).
   Bank badle toh dono taraf ginati/ID milao; drift test fail
   karega.
+- **Roz-100 raasta:** Firestore credential workspace mein na ho toh
+  verified daily round seedha is bank + frontend offline copy mein
+  ship hota hai (student ko turant mile); pool sync baad mein.
 - **Firestore pool:** `questions` collection — admin import
   (roz 100 tak, `POST /admin/questions/import`) se aaye sawal,
   `pending_review` quarantine mein, approve ke baad hi serve.

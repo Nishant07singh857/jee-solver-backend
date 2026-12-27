@@ -45,11 +45,11 @@ the parts that are limited or not finished yet — see
   /api/v1/users/mock/submit` scores them (+4 correct / −1 incorrect /
   0 unattempted) and awards `50 + 2 × correct` coins, at most once
   per attempt and once per user per UTC day. The current question
-  bank is **162 served questions** (Physics 60, Chemistry 60,
-  Maths 42 — har JEE Main syllabus unit ke 3) in
-  `app/data/mock_question_bank.json` (165 rows total, 3
-  Advanced-only kabhi serve nahi hote). Roz 100 naye sawal admin
-  import + review se judte hain (docs/DATABASE.md). No percentile is computed (there is no
+  bank is **262 served questions** (Physics 94, Chemistry 93,
+  Maths 75 — har JEE Main syllabus unit ke kam se kam 3) in
+  `app/data/mock_question_bank.json` (265 rows total, 3
+  Advanced-only kabhi serve nahi hote). Roz 100 naye sawal verified hokar bank raaste se judte hain
+  jab tak Firestore pool sync ki pahunch na mile (docs/DATABASE.md). No percentile is computed (there is no
   cohort data to compute one from).
 - **Store with enforced unlocks**: `GET /api/v1/users/store/catalog`
   is the source of truth for prices, availability and the user's
@@ -256,7 +256,7 @@ returns `410` and awards nothing. Use the mock start/submit flow.
 
 ## Known limitations
 
-- **Bank 162 served sawal hai** (har syllabus unit ke 3); full
+- **Bank 262 served sawal hai** (har syllabus unit ke kam se kam 3); full
   75-question paper ke liye mock bank se sample karta hai, aur
   roz ke import se bank badhta hai.
 - **RAG/textbook search is off by default**: the FAISS index and its
@@ -272,7 +272,7 @@ returns `410` and awards nothing. Use the mock start/submit flow.
   waiting rooms expire after 60 seconds.
 - **Answer lookup:** mock/assessment/battle start responses never
   send the answer key and scoring/coins are server-decided, but
-  the same 162 served questions ship with answers in the frontend bundle
+  the same 262 served questions ship with answers in the frontend bundle
   for client-scored practice/offline modes, so answers can be
   looked up there. Practice/offline award no coins or rewards, so
   the lookup cannot earn anything by itself; a server-only
