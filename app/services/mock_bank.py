@@ -24,10 +24,15 @@ and coin awards remain server-decided.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import random
+import re
+import threading
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +88,24 @@ SYLLABUS_VALUES = ("jee-main-2026", "jee-advanced-only")
 
 
 _cache: list[dict] | None = None
+# FastAPI sync endpoints run in a threadpool: without a lock the
+# first concurrent requests would each read+parse+validate the
+# whole bank file. Double-checked locking keeps it exactly once.
+_load_lock = threading.Lock()
+
+
+def content_hash(subject: str, question: str) -> str:
+    """Canonical dedupe key for a question (ek sach, ek formula).
+
+    Every writer/reader that needs a question's identity -- pool
+    import id, stored ``contentHash``, quiz dedupe, the dedupe
+    migration -- uses this one function, so the same question can
+    never hash two ways in two places.
+    """
+    normalized = re.sub(r"\s+", " ", question.strip().lower())
+    return hashlib.sha256(
+        f"{subject}\x00{normalized}".encode("utf-8")
+    ).hexdigest()
 
 
 def _load_all() -> list[dict]:
@@ -92,9 +115,16 @@ def _load_all() -> list[dict]:
     duplicate id) would make server scoring wrong, so it is a startup
     error, not something to silently skip.
     """
-    global _cache
     if _cache is not None:
         return _cache
+    with _load_lock:
+        if _cache is not None:
+            return _cache
+        return _load_all_locked()
+
+
+def _load_all_locked() -> list[dict]:
+    global _cache
     raw = json.loads(_BANK_PATH.read_text(encoding="utf-8"))
     questions = raw["questions"]
     if not isinstance(questions, list) or not questions:
@@ -154,20 +184,180 @@ def _load_all() -> list[dict]:
     return questions
 
 
+# ---------- In-process indexes (built once with the bank) ----------
+# Sawal load ka raasta har request par poori bank scan + dobara
+# validate nahi karta: served list, id map, subject/topic/year
+# slices aur normalized serving rows ek baar bante hain, phir har
+# request sirf apna slice uthata hai. Indexes are derived caches;
+# the JSON file above remains the one sach. They rebuild whenever
+# _cache is replaced (tests point _BANK_PATH elsewhere and clear
+# _cache), keyed by the identity of the loaded list.
+_index_source: list[dict] | None = None
+_index: dict = {}
+
+
+def _clean(value, cap: int) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value[:cap] if value else None
+
+
+def _normalized_row(entry: dict) -> Optional[dict]:
+    """Serving row for a bank entry, exactly as the quiz paths
+    validate it (same caps/defaults as questions._valid_bank_
+    question, minus pool quarantine which bank rows never carry).
+    Precomputed once so generate-quiz/bank-quiz do not re-validate
+    and re-derive the answer index for every row on every request.
+    """
+    question = _clean(entry.get("question"), 5000)
+    opts = entry.get("options")
+    if question is None or not isinstance(opts, list) or len(opts) != 4:
+        return None
+    if any(_clean(o, 1000) is None for o in opts):
+        return None
+    options = [o.strip()[:1000] for o in opts]
+    if len({o.lower() for o in options}) != 4:
+        return None
+    correct = _clean(entry.get("correctAnswer"), 1000)
+    if correct is None or correct not in options:
+        return None
+    ai = options.index(correct)
+    topic = (_clean(entry.get("topic"), 100) or "Mixed").replace("/", "-")
+    return {
+        "id": entry["id"],
+        "subject": entry["subject"],
+        "topic": topic,
+        "difficulty": _clean(entry.get("difficulty"), 50) or "Medium",
+        "question": question,
+        "options": options,
+        "answer_index": ai,
+        "correctAnswer": options[ai],
+        "hint": _clean(entry.get("hint"), 2000),
+        "explanation": _clean(entry.get("explanation"), 10000),
+    }
+
+
+def _indexes() -> dict:
+    global _index_source, _index
+    questions = _load_all()
+    if _index_source is questions:
+        return _index
+    with _load_lock:
+        if _index_source is questions:
+            return _index
+        served = tuple(
+            q for q in questions
+            if q.get("syllabus", "jee-main-2026") != "jee-advanced-only"
+        )
+        by_subject: dict[str, list[dict]] = {}
+        by_subject_topic: dict[tuple, list[dict]] = {}
+        by_subject_year: dict[tuple, list[dict]] = {}
+        for q in served:
+            by_subject.setdefault(q["subject"], []).append(q)
+            by_subject_topic.setdefault(
+                (q["subject"], q.get("topic")), []
+            ).append(q)
+            by_subject_year.setdefault(
+                (q["subject"], q.get("year")), []
+            ).append(q)
+        _index = {
+            "served": served,
+            # Includes flagged rows so attempts started before a
+            # question was hidden can still be resumed/scored.
+            "by_id": MappingProxyType({q["id"]: q for q in questions}),
+            "served_by_id": {q["id"]: q for q in served},
+            "by_subject": {k: tuple(v) for k, v in by_subject.items()},
+            "by_subject_topic": {
+                k: tuple(v) for k, v in by_subject_topic.items()
+            },
+            "by_subject_year": {
+                k: tuple(v) for k, v in by_subject_year.items()
+            },
+            # id(entry) -> (entry, normalized row | None); the entry
+            # reference is held so an id can never be recycled onto
+            # a different dict while the index lives.
+            "normalized": {
+                id(q): (q, _normalized_row(q)) for q in served
+            },
+            # Answer index for every row (flagged included), so
+            # offline-result scoring never re-derives it by
+            # searching the options list per answer.
+            "answer_index_by_id": {
+                q["id"]: row["answer_index"]
+                for q in questions
+                if (row := _normalized_row(q)) is not None
+            },
+        }
+        _index_source = questions
+        return _index
+
+
 def load_bank() -> list[dict]:
     """Served bank: JEE Main 2026 questions only.
 
     JEE-Advanced-only rows (topics removed from Main) stay in the
-    file flagged, but are hidden from every serving path.
+    file flagged, but are hidden from every serving path. Returns
+    a fresh list (callers may shuffle/sample it) over the cached
+    rows -- the file is read and validated once per process.
     """
-    return [q for q in _load_all()
-            if q.get("syllabus", "jee-main-2026") != "jee-advanced-only"]
+    return list(_indexes()["served"])
 
 
-def bank_by_id() -> dict[str, dict]:
-    # Includes flagged rows so attempts started before a question was
-    # hidden can still be resumed and scored honestly.
-    return {q["id"]: q for q in _load_all()}
+def bank_by_id() -> Mapping[str, dict]:
+    """All bank rows by id (flagged rows included), read-only.
+
+    The map is built once and shared; MappingProxyType makes an
+    accidental caller mutation fail loudly instead of poisoning
+    the cache for every later request.
+    """
+    return _indexes()["by_id"]
+
+
+def served_entry(question_id: str) -> Optional[dict]:
+    """One served bank row by id, O(1); None if unknown/hidden."""
+    return _indexes()["served_by_id"].get(question_id)
+
+
+def bank_slice(subject: str, topic: Optional[str] = None,
+               year: Optional[int] = None) -> tuple:
+    """Served rows for a subject (optionally one topic/year).
+
+    The prebuilt slice, no scan: topic and year are mutually
+    exclusive filters on the quiz paths; if both are given the
+    topic slice is filtered by year (small, exact).
+    """
+    index = _indexes()
+    if topic is not None:
+        rows = index["by_subject_topic"].get((subject, topic), ())
+        if year is not None:
+            rows = tuple(q for q in rows if q.get("year") == year)
+        return rows
+    if year is not None:
+        return index["by_subject_year"].get((subject, year), ())
+    return index["by_subject"].get(subject, ())
+
+
+def cached_normalized_row(entry: dict) -> Optional[dict]:
+    """Precomputed serving row (a copy) for a cached bank entry.
+
+    Returns None when ``entry`` is not one of the cached rows (or
+    the cached row does not validate); callers then run their own
+    validation, so a substituted/custom bank behaves exactly as
+    before. Identity-checked: a look-alike dict with the same id
+    never receives another row's answer key.
+    """
+    hit = _indexes()["normalized"].get(id(entry))
+    if hit is None or hit[0] is not entry or hit[1] is None:
+        return None
+    row = dict(hit[1])
+    row["options"] = list(hit[1]["options"])
+    return row
+
+
+def correct_index(question_id: str) -> Optional[int]:
+    """Precomputed answer index for any bank row, or None."""
+    return _indexes()["answer_index_by_id"].get(question_id)
 
 
 def pick_balanced(bank: list[dict], per_subject: int,
@@ -177,8 +367,11 @@ def pick_balanced(bank: list[dict], per_subject: int,
     picked: list[dict] = []
     for subject in SYLLABUS_UNITS:
         pool = [q for q in bank if q["subject"] == subject]
-        rng.shuffle(pool)
-        picked.extend(pool[:per_subject])
+        # Sample only what is served instead of shuffling the
+        # whole subject pool on every mock/assessment start.
+        picked.extend(
+            rng.sample(pool, min(per_subject, len(pool)))
+        )
     rng.shuffle(picked)
     return picked
 

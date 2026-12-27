@@ -50,10 +50,13 @@ def test_question_correct_answer_twin_removed():
         "options": ["a", "b"], "correctAnswer": "b",
     })
     assert plan["answer_index"] == 1
-    # Match na ho toh haath nahi lagta.
-    assert dm.plan_question_cleanup({
+    # Jawab match na ho toh key invent nahi hoti; row quarantine
+    # (pending_review) mein jaati hai taaki review queue mein
+    # dikhe, aur correctAnswer twin haath nahi lagta.
+    plan = dm.plan_question_cleanup({
         "options": ["a", "b"], "correctAnswer": "z",
-    }) == {}
+    })
+    assert plan == {"reviewStatus": "pending_review"}
 
 
 def test_expires_twin_only_with_cleanup_sach():

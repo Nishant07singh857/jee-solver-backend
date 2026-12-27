@@ -228,8 +228,10 @@ def admin_questions_review(
             if not _QUESTION_ID_RE.match(cursor):
                 raise HTTPException(
                     status_code=400, detail="Invalid cursor.")
+            # Cursor by document reference (the __name__ order
+            # value): no extra document read just to page.
             query = query.start_after(
-                db.collection("questions").document(cursor).get())
+                [db.collection("questions").document(cursor)])
         docs = (
             query
             .select([

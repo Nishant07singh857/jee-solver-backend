@@ -49,15 +49,96 @@ def test_pyq_mode_serves_real_bank_year_questions(client, db):
 
 
 
-def test_coaching_mode_closed_honest_410(client, db):
+def test_coaching_mode_serves_database_modal_paper(client, db):
+    # Approved Firestore pool pehle: seeded approved sawal set me
+    # aayein, pending_review (quarantine) wala kabhi nahi; baaki
+    # built-in bank se top-up hokar 25 ka modal set bane.
+    store = {}
+    for i in range(3):
+        store[f"approved{i}"] = {
+            "subject": "Physics", "topic": "Optics",
+            "difficulty": "Medium",
+            "question": f"Approved pool question {i}?",
+            "options": ["a", "b", "c", "d"], "answer_index": 1,
+            "hint": "h", "explanation": "e",
+            "reviewStatus": "approved", "source": "manual",
+        }
+    store["pending0"] = {
+        "subject": "Physics", "topic": "Optics",
+        "difficulty": "Medium",
+        "question": "Pending pool question?",
+        "options": ["a", "b", "c", "d"], "answer_index": 1,
+        "hint": "h", "explanation": "e",
+        "reviewStatus": "pending_review", "source": "ai_generated",
+    }
+    db.store["questions"] = store
     resp = client.post(
         "/api/v1/questions/generate-quiz",
         json={"subject": "Physics", "mode": "coaching",
               "topic": "coaching_FIITJEE"},
         headers=USER1,
     )
-    assert resp.status_code == 410, resp.text
-    assert "question bank" in resp.text
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["mode"] == "coaching"
+    assert body["total"] == 25
+    assert len(body["questions"]) == 25
+    # Institute ka nakli dawa nahi: title/message me naam nahi.
+    assert body["quizTitle"] == "Physics - Modal Paper Practice"
+    assert "FIITJEE" not in body["quizTitle"]
+    assert "FIITJEE" not in body["message"]
+    assert "database" in body["message"]
+    ids = {q["id"] for q in body["questions"]}
+    assert len(ids) == 25
+    assert {f"approved{i}" for i in range(3)} <= ids
+    assert "pending0" not in ids
+    for q in body["questions"]:
+        assert q["subject"] == "Physics"
+        assert len(q["options"]) == 4
+        # Answer key client ko kabhi nahi.
+        assert "correctAnswer" not in q
+        assert "answer_index" not in q
+        assert "explanation" not in q
+    session = db.store["quizSessions"][body["sessionId"]]
+    assert session["mode"] == "coaching"
+    assert len(session["questions"]) == 25
+
+
+def test_coaching_mode_partial_set_honest_message(client, db,
+                                                   monkeypatch):
+    # Database me 25 se kam hon toh imaandaar partial set + message,
+    # AI se sawal invent nahi honge.
+    from app.api.v1.endpoints import questions
+
+    bank = [{
+        "id": f"bank{i}", "subject": "Physics", "topic": "Optics",
+        "difficulty": "Medium", "question": f"Bank question {i}?",
+        "options": ["a", "b", "c", "d"], "answer_index": 0,
+        "correctAnswer": "a", "hint": "h", "explanation": "e",
+    } for i in range(2)]
+    monkeypatch.setattr(questions.mock_bank, "load_bank",
+                        lambda: bank)
+    resp = client.post(
+        "/api/v1/questions/generate-quiz",
+        json={"subject": "Physics", "mode": "coaching"},
+        headers=USER1,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total"] == 2
+    assert "all the database holds" in body["message"]
+    assert all("correctAnswer" not in q for q in body["questions"])
+
+
+def test_coaching_mode_bad_topic_is_400(client, db):
+    for topic in ("coaching_../../etc", "Optics", "coaching_"):
+        resp = client.post(
+            "/api/v1/questions/generate-quiz",
+            json={"subject": "Physics", "mode": "coaching",
+                  "topic": topic},
+            headers=USER1,
+        )
+        assert resp.status_code == 400, (topic, resp.text)
 
 
 

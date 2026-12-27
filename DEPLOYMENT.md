@@ -143,6 +143,7 @@ Admin credential has full database access.
 | `ADMIN_ALLOWED_UIDS` / `METRICS_ALLOWED_UIDS` | no | no | runtime env | operator uids for `/api/v1/admin/*` + `/api/v1/metrics` (one shared gate; or grant the `admin` claim via `scripts/set_admin_claim.py`) |
 | `NVIDIA_MODEL` / `GROQ_MODEL` / `GROQ_VISION_MODEL` / `EMBEDDING_MODEL_REVISION` | no | no | runtime env | model overrides / RAG embedding pin |
 | `PORT` | platform-injected | no | set by Render/Cloud Run, do not set manually there | local default 8000; Dockerfile start command binds `$PORT` |
+| `QUESTION_POOL_LEGACY_SCAN` | after dedupe migration | no | runtime env | `off` only after the dedupe migration has stamped `reviewStatus` on every legacy `questions` row and that is verified; removes the legacy supplement query (double reads). Unset/`on` = legacy rows keep serving |
 
 Where the AI keys come from (never invent or reuse a leaked one):
 
@@ -270,7 +271,12 @@ daily / `--weekly` weekly) on cron/Cloud Scheduler for the
 notification outbox retry + reminder/weekly creators.
 Dedupe migration (ek sach, ek thikana; docs/DATABASE.md):
 `python scripts/dedupe_migration.py` dry-run pehle (backup
-docs/BACKUP.md), report verify karke hi `--apply`. Roz 100 sawal:
+docs/BACKUP.md), report verify karke hi `--apply`. Migration
+legacy `questions` rows par `reviewStatus` stamp karta hai;
+uske baad verify karke `QUESTION_POOL_LEGACY_SCAN=off` set
+karne se pool fetch ki doosri (legacy) query aur double reads
+band ho jaate hain. Sawal-load query → index map aur console
+checklist docs/DATABASE.md mein hai. Roz 100 sawal:
 admin panel/API `POST /api/v1/admin/questions/import` (100/call)
 -> pending_review -> approve/bulk-review -> database quiz serve.
 

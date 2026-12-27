@@ -21,9 +21,23 @@ write, pehle backup — BACKUP.md).
 - **Firestore pool:** `questions` collection — admin import
   (roz 100 tak, `POST /admin/questions/import`) se aaye sawal,
   `pending_review` quarantine mein, approve ke baad hi serve.
-  Dedupe key: `contentHash` (subject + normalized question).
-  Jawab ka ek sach: `answer_index`. `correctAnswer` text twin
-  store nahi hota.
+  Dedupe key: `contentHash` — ek hi formula
+  (`mock_bank.content_hash`: subject + normalized question),
+  pool import, quiz dedupe aur dedupe migration teeno wahi use
+  karte hain. Jawab ka ek sach: `answer_index`.
+  `correctAnswer` text twin store nahi hota, aur document id hi
+  id hai (duplicate `id` field nahi). Quiz session
+  (`quizSessions.questions[]`) mein bhi sirf `answer_index`
+  store hota hai; sahi jawab ka text options se derive hota hai.
+- **Load ka raasta (tez):** built-in bank process mein ek baar
+  load+validate hota hai (lock ke saath); served list, id map,
+  subject/topic/year slice aur normalized serving rows index
+  mein bane rehte hain — har request poori bank scan ya dobara
+  validate nahi karta. Pool fetch page seema zaroorat ke hisaab
+  se rakhta hai (quick 5-sawal quiz zyada se zyada 15 approved
+  doc padhta hai, pehle fixed 90 tha; malformed rows par page
+  double hota hai, cap 90, scan cap 900). Legacy supplement
+  target par rukta hai, target×3 tak nahi ghumta.
 
 ## Collections
 
@@ -34,7 +48,7 @@ write, pehle backup — BACKUP.md).
 | `quizSessions` | session id | backend | server-held key + `expiresAtEpoch` (logic) + `cleanupExpiresAt` (TTL) |
 | `quizResults` | result id | backend only | `userId, completedAt, source: server`; client create band (forge-proof) |
 | `userProgress` | `{uid}_…` | backend counters + client revision flags | `kind: aggregate|revision` |
-| `userBookmarks/{uid}` | uid | client + backend | har key `{bookmarkedAtEpoch}`; legacy `true/false` migration canonical karta hai |
+| `userBookmarks/{uid}` | uid | client + backend | har key canonical details object `{questionId, question, options, correctAnswer, hint, explanation, subject, topic, bookmarkedAtEpoch}` (revision yahi padhta hai); legacy `true/false` migration canonical karta hai, details kabhi strip nahi karta |
 | `mistakeBank` | `{uid}_{questionId}` | client (rules owner-check) | dedupe id deterministic; `userId, questionId, mastered, reviewCount, nextReviewDate` |
 | `battles` / `battlePrivate` | battle id | backend | public state / answer key alag; public doc mein key kabhi nahi |
 | `mockAttempts` / `assessmentAttempts` | attempt id | backend | key + score server par; history ka sach yahi hai |
@@ -61,8 +75,41 @@ write, pehle backup — BACKUP.md).
 
 Har composite index asal query se juda hai; prefix-dohra index
 nahi rakha (jaise `mistakeBank (userId, mastered)` 3-field
-index ka prefix tha, hataya). Console mein publish owner ka
-kaam hai — DEPLOYMENT.md dekho.
+index ka prefix tha, hataya). Sawal load ki query → index:
+
+| Query | Index |
+|---|---|
+| pool approved: `subject ==, reviewStatus == approved` (+ `topic ==`) | `questions (subject, reviewStatus, topic)` — bina topic wali query iska prefix use karti hai, alag index nahi chahiye |
+| pool legacy supplement: `subject ==` (+ `topic ==`) | `questions (subject, topic)`; sirf subject single-field auto-index |
+| admin review queue: `reviewStatus == pending_review`, doc-id order, cursor | single-field auto-index; composite nahi chahiye |
+| admin overview counts: `reviewStatus ==` aggregation | single-field auto-index |
+
+Console par owner ko yeh karna hai (code se nahi hota):
+
+1. `firebase deploy --only firestore:rules,firestore:indexes`
+   — phir Firebase Console → Firestore → Indexes mein har
+   composite ka status **Enabled** hona verify karo (Building
+   ke dauraan woh query fail hoti hai; pool fetch fail ho toh
+   quiz built-in bank se serve hota hai, student atakta nahi,
+   par pool ke sawal tab tak nahi aayenge).
+2. Purana `quizSessions (uid, status)` composite console mein
+   ab bhi hai toh manually delete karo (file se hatane se live
+   index hamesha nahi hatta); naya
+   `quizSessions (uid, status, createdAtEpoch)` mat hatana.
+3. TTL policies sirf `cleanupExpiresAt` par (neeche wali list);
+   `expiresAt` par koi policy hai toh pehle disable karo.
+4. Dedupe migration dry-run → backup → `--apply`
+   (`scripts/dedupe_migration.py`): legacy sawalon par
+   `reviewStatus` stamp hota hai (serve hone wali manual row
+   `approved`, AI/bina-jawab row `pending_review`), twin field
+   (`correctAnswer`, `id`, purana hash format) saaf hote hain.
+5. Migration ke baad verify karo ki koi `questions` doc bina
+   `reviewStatus` ke nahi bacha, phir backend env mein
+   `QUESTION_POOL_LEGACY_SCAN=off` set karo — legacy supplement
+   query aur uske double reads (approved/pending doc dobara
+   padhna) band ho jayenge; har quiz sirf ek approved query
+   karega. Yeh step migration se pehle mat karna, warna bina-
+   status wale legacy sawal serve hona band ho jayenge.
 
 ## TTL (`cleanupExpiresAt` par hi)
 
