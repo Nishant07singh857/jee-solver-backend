@@ -2,8 +2,9 @@
 
 Replaces the old client-side assessment page that showed every user
 the same fabricated score/rank. This is a *diagnostic*: it measures
-subject-wise strengths from the existing 29-question bank
-(Physics 13 / Chemistry 8 / Maths 8) and awards **no coins** -- paying
+subject-wise strengths from a balanced 30-question sample
+(10 per subject) of the 162-question JEE Main 2026 bank and
+awards **no coins** -- paying
 for a diagnostic would incentivise gaming the measurement, and the
 mock test already owns the coin economy.
 
@@ -79,7 +80,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.core.auth import require_same_uid
 from app.core.rate_limit import enforce_read_rate_limit, enforce_write_rate_limit
-from app.services.mock_bank import bank_by_id, load_bank, public_question
+from app.services.mock_bank import (
+    bank_by_id, load_bank, pick_balanced, public_question,
+)
 from app.core.firestore_txn import txn_get
 
 logger = logging.getLogger(__name__)
@@ -87,6 +90,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 ASSESSMENT_DURATION_SECONDS = 45 * 60
+ASSESSMENT_QUESTIONS_PER_SUBJECT = 10
 ASSESSMENT_SUBMIT_GRACE_SECONDS = 15 * 60
 MARKS_CORRECT = 4
 MARKS_INCORRECT = -1
@@ -227,9 +231,10 @@ def assessment_start(
             if exp > now:
                 return _start_response(doc.id, attempt, bank, resumed=True)
 
-        questions = list(load_bank())
         rng = random.SystemRandom()
-        rng.shuffle(questions)
+        questions = pick_balanced(
+            load_bank(), ASSESSMENT_QUESTIONS_PER_SUBJECT, rng
+        )
         attempt_id = uuid.uuid4().hex
         attempt = {
             "uid": uid,

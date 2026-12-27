@@ -354,7 +354,9 @@ def test_store_purchase_writes_ledger(client, db):
 def test_empty_mock_submit_awards_nothing(client, db):
     start = client.post("/api/v1/users/mock/start", json={},
                         headers=USER1).json()
-    assert start["durationSeconds"] == start["total"] * 180
+    # 75-sawal mock, 180-minute JEE paper cap.
+    assert start["total"] == 75
+    assert start["durationSeconds"] == 180 * 60
     body = client.post(
         "/api/v1/users/mock/submit",
         json={"attemptId": start["attemptId"], "answers": []},
