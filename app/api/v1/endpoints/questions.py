@@ -1,4 +1,4 @@
-import hashlib, os, json, re, logging, time, uuid
+import hashlib, os, json, random, re, logging, time, uuid
 from datetime import datetime, timezone
 from typing import Annotated, List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
@@ -51,28 +51,10 @@ except Exception as e:
 router = APIRouter(tags=["questions"])
 
 # ---------- Constants ----------
-NTA_SYLLABUS: Dict[str, List[str]] = {
-    "Physics": [
-        "Units and Measurements","Kinematics","Laws of Motion","Work Energy Power",
-        "Rotational Motion","Gravitation","Thermodynamics","Kinetic Theory","Waves",
-        "Electrostatics","Current Electricity","Magnetism","EM Induction and AC",
-        "Optics","Modern Physics"
-    ],
-    "Chemistry": [
-        "Some Basic Concepts of Chemistry","Atomic Structure","Chemical Bonding",
-        "States of Matter","Thermodynamics","Equilibrium","Redox Reactions",
-        "s-Block Elements","p-Block Elements","d- and f- Block Elements",
-        "Coordination Compounds","Organic Chemistry Basics","Hydrocarbons",
-        "Haloalkanes and Haloarenes","Alcohols Phenols Ethers","Aldehydes Ketones Acids",
-        "Amines","Biomolecules","Polymers","Chemistry in Everyday Life"
-    ],
-    "Maths": [
-        "Sets Relations Functions","Complex Numbers","Quadratic Equations","Sequences and Series",
-        "Trigonometry","Matrices Determinants","Limits Continuity Differentiability",
-        "Applications of Derivatives","Integrals","Differential Equations",
-        "Vectors","3D Geometry","Probability","Binomial Theorem","Statistics"
-    ],
-}
+# JEE Main 2026 units (canonical list lives with the bank so the
+# topic picker and the bank can never drift apart).
+NTA_SYLLABUS: Dict[str, List[str]] = mock_bank.SYLLABUS_UNITS
+BANK_QUIZ_MAX_QUESTIONS = 25
 
 # ---------- Models ----------
 # Input length caps: every client-supplied string is bounded so a single
@@ -155,7 +137,7 @@ class BankQuizRequest(_StrictModel):
     """Built-in PYQ bank quiz (practice 'json' mode), server session.
 
     The bank itself lives server-side (``app/data/mock_question_bank
-    .json``, the same 29 reviewed questions the frontend bundles for
+    .json``, the same reviewed questions the frontend bundles for
     offline practice). The client only names subject+year; it cannot
     supply questions or answers, so scoring/progress stay server-side
     exactly like generate-quiz.
@@ -1223,6 +1205,12 @@ def bank_quiz(req: BankQuizRequest, current_user: dict = Depends(enforce_write_r
             ),
         )
 
+    # One sitting is at most 25 questions (a subject paper); larger
+    # sets (the 2026 syllabus set) are sampled so repeat sittings
+    # cover different questions instead of one 50-question marathon.
+    if len(out) > BANK_QUIZ_MAX_QUESTIONS:
+        out = random.SystemRandom().sample(out, BANK_QUIZ_MAX_QUESTIONS)
+
     session_id, expires_at, out = _create_quiz_session(
         client, uid, req.subject, "json", out
     )
@@ -1234,7 +1222,7 @@ def bank_quiz(req: BankQuizRequest, current_user: dict = Depends(enforce_write_r
         "expiresAtEpoch": expires_at,
         "questions": [_public_question(q) for q in out],
         "quizTitle": (
-            f"{req.subject} — IIT JEE {req.year} (Built-in Bank)"
+            f"{req.subject} — {req.year} set (Built-in Bank)"
         ),
         "message": "Quiz started from the built-in bank!",
     }

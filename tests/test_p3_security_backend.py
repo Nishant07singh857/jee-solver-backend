@@ -50,10 +50,10 @@ def test_assessment_start_no_answer_key_subject_counts(client):
     data = _start_assessment(client)
     assert data["diagnostic"] is True
     assert data["coinsAwarded"] == 0
-    assert data["total"] == 29
-    assert data["maxScore"] == 116
+    assert data["total"] == 30
+    assert data["maxScore"] == 120
     assert {s["subject"]: s["total"] for s in data["subjects"]} == {
-        "Physics": 13, "Chemistry": 8, "Maths": 8,
+        "Physics": 10, "Chemistry": 10, "Maths": 10,
     }
     for q in data["questions"]:
         assert set(q) == {"id", "subject", "topic", "question", "options"}
@@ -101,13 +101,13 @@ def test_assessment_submit_scores_breakdown_no_coins_history(client, db):
     )
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert (data["correct"], data["incorrect"], data["unattempted"]) == (10, 5, 14)
+    assert (data["correct"], data["incorrect"], data["unattempted"]) == (10, 5, 15)
     assert data["score"] == 10 * 4 - 5
     assert data["coinsAwarded"] == 0
     assert db.store["users"]["user1"]["jeeCoins"] == coins_before
     breakdown = {b["subject"]: b for b in data["subjectBreakdown"]}
     assert set(breakdown) == {"Physics", "Chemistry", "Maths"}
-    assert sum(b["total"] for b in breakdown.values()) == 29
+    assert sum(b["total"] for b in breakdown.values()) == 30
     assert sum(b["correct"] for b in breakdown.values()) == 10
     for b in breakdown.values():
         assert b["score"] == b["correct"] * 4 - b["incorrect"]

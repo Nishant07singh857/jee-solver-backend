@@ -8,9 +8,8 @@ coin award was server-verified (against those client-written scores).
 Now the server owns the whole battle:
 
 - Matchmaking, question selection and option shuffling happen here
-  from the same 29-question bank the mock uses
-  (``app/services/mock_bank.py`` -- Physics 13 / Chemistry 8 /
-  Maths 8; no questions invented). The public battle document carries
+  from the same JEE Main 2026 bank the mock uses
+  (``app/services/mock_bank.py`` -- 162 served questions). The public battle document carries
   only the answer-key-free question view (no id, no correctAnswer,
   no hint/explanation); the correct indexes live in the server-only
   ``battlePrivate/{battleId}`` document, which Firestore rules

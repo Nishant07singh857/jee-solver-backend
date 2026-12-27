@@ -193,8 +193,11 @@ def test_bank_quiz_every_subject_year_matches_bank(client, db):
     for subject, year in sorted(slices):
         body = _start_bank_quiz(client, subject, year)
         expected = _bank_entries(subject, year)
-        assert body["total"] == len(expected)
-        assert [q["id"] for q in body["questions"]] == [
-            e["id"] for e in expected
-        ]
+        # One sitting is capped at 25 sampled questions.
+        assert body["total"] == min(25, len(expected))
+        served_ids = [q["id"] for q in body["questions"]]
+        assert len(set(served_ids)) == len(served_ids)
+        assert set(served_ids) <= {e["id"] for e in expected}
+        if len(expected) <= 25:
+            assert served_ids == [e["id"] for e in expected]
         assert all(q["subject"] == subject for q in body["questions"])

@@ -142,7 +142,8 @@ service cloud.firestore {
              ['userId', 'questionId', 'question', 'options',
               'correctAnswer', 'userAnswer', 'explanation', 'subject',
               'topic', 'addedAt', 'nextReviewDate', 'reviewSchedule',
-              'reviewCount', 'mastered', 'lastReviewed'])
+              'reviewCount', 'mastered', 'lastReviewed',
+              'mistakeReason', 'suggestedReason', 'source'])
         // questionId (DB-04): deterministic-id dedupe key
         // ({uid}_{questionId}); optional so legacy clients that do
         // not send it yet still create, id-shaped when present.
@@ -173,7 +174,15 @@ service cloud.firestore {
         && request.resource.data.get('reviewSchedule', []) is list
         && request.resource.data.get('reviewSchedule', []).size() <= 10
         && request.resource.data.get('reviewCount', 0) == 0
-        && request.resource.data.get('mastered', false) == false;
+        && request.resource.data.get('mastered', false) == false
+        // Galti ki wajah (mock analysis): student ki chuni ya system
+        // ka andaza — dono sirf chaar values ya null.
+        && request.resource.data.get('mistakeReason', null) in
+             [null, 'concept', 'calculation', 'time', 'silly']
+        && request.resource.data.get('suggestedReason', null) in
+             [null, 'concept', 'calculation', 'time', 'silly']
+        && request.resource.data.get('source', '') is string
+        && request.resource.data.get('source', '').size() <= 32;
 
       // Update covers review progress AND the dedupe upsert reset
       // (DB-04: same question wrong again on the deterministic
@@ -188,7 +197,8 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['reviewCount', 'mastered', 'nextReviewDate',
                        'lastReviewed', 'reviewSchedule',
-                       'userAnswer', 'addedAt'])
+                       'userAnswer', 'addedAt',
+                       'mistakeReason', 'suggestedReason', 'source'])
         && request.resource.data.get('reviewCount', 0) is int
         && request.resource.data.get('reviewCount', 0) >= 0
         && request.resource.data.get('reviewCount', 0) <= 10
@@ -200,7 +210,13 @@ service cloud.firestore {
         && request.resource.data.get('userAnswer', '') is string
         && request.resource.data.get('userAnswer', '').size() <= 2000
         && request.resource.data.get('lastReviewed', request.time)
-             is timestamp;
+             is timestamp
+        && request.resource.data.get('mistakeReason', null) in
+             [null, 'concept', 'calculation', 'time', 'silly']
+        && request.resource.data.get('suggestedReason', null) in
+             [null, 'concept', 'calculation', 'time', 'silly']
+        && request.resource.data.get('source', '') is string
+        && request.resource.data.get('source', '').size() <= 32;
 
       // Owner may delete own mistakes (data control; mastered is a
       // separate flag, not deletion).

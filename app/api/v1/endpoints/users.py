@@ -1,5 +1,7 @@
+import copy
 import logging
 import os
+import re
 import random
 import time
 import uuid
@@ -39,7 +41,9 @@ from app.services.battle_service import (
     pick_battle_questions,
     score_answer,
 )
-from app.services.mock_bank import bank_by_id, load_bank, public_question
+from app.services.mock_bank import (
+    bank_by_id, load_bank, pick_balanced, public_question,
+)
 from app.services.notification_service import notify_safely
 from app.core.request_context import current_request_id
 from app.core.firestore_txn import txn_get
@@ -95,8 +99,9 @@ def _daily_battle_award(user_data: dict, award: int, now: int):
 #   currently change nothing a user can see -> "coming_soon", purchase
 #   refused with 409 and no charge, until the owner deploys the index
 #   and flips status here.
-# - hard_mock: there is no harder question set (the whole bank is 29
-#   questions, see app/services/mock_bank.py), so an "Advanced Mock"
+# - hard_mock: there is no separate harder question set (the bank
+#   is one JEE Main 2026 set, see app/services/mock_bank.py), so an
+#   "Advanced Mock"
 #   unlock would be selling a label -> "coming_soon", purchase refused
 #   with 409 and no charge. The enforcement gate already exists in
 #   POST /users/mock/start (difficulty="advanced" requires the unlock)
@@ -150,10 +155,11 @@ STORE_CATALOG = {
 # 0 coins (coinAwardEligible=false in the response).
 MOCK_BASE_COINS = 50
 MOCK_COINS_PER_CORRECT = 2
-# Duration is proportional to the real bank size (M13): 3 minutes
-# per question. 29 questions -> 87 minutes, not a 180-minute timer
-# for a 29-question paper. Computed at start from len(bank).
+# Duration: 3 minutes per question, capped at the 180-minute JEE
+# paper length. A full mock samples 25 questions per subject (75
+# total, like an NTA paper) from the bank, so it runs 180 minutes.
 MOCK_SECONDS_PER_QUESTION = 180
+MOCK_QUESTIONS_PER_SUBJECT = 25
 MOCK_DURATION_SECONDS = 180 * 60  # legacy ceiling, see mock_start
 MOCK_SUBMIT_GRACE_SECONDS = 15 * 60
 MOCK_MARKS_CORRECT = 4
@@ -249,6 +255,26 @@ class MockAnswer(_StrictModel):
     # Index into the options list exactly as mock/start returned it;
     # null (or omitting the question) means unattempted.
     selectedIndex: Optional[StrictInt] = Field(default=None, ge=0, le=10)
+    # Client-measured seconds the question was on screen. Only an
+    # analysis hint (mistake-reason suggestion); never scoring, so a
+    # tampered value can only mislabel the student's own review.
+    timeSpentSeconds: Optional[StrictInt] = Field(
+        default=None, ge=0, le=10_800
+    )
+
+
+class MockMistakeReason(_StrictModel):
+    uid: Optional[str] = Field(default=None, max_length=128)
+    attemptId: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    questionId: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    # null clears a previously chosen reason.
+    reason: Optional[str] = Field(
+        default=None, pattern=r"^(concept|calculation|time|silly)$"
+    )
 
 
 class MockSubmit(_StrictModel):
@@ -1717,6 +1743,143 @@ def _mock_start_response(attempt_id: str, attempt: dict,
     return response
 
 
+
+# --- Mock mistake analysis ---------------------------------------------
+# Har galat/chhoda sawal mistakeBank mein jaata hai (pehle sirf quiz.js
+# likhta tha, mock ke galat sawal revision mein aate hi nahi the) aur
+# student wajah chun sakta hai: concept / calculation / time / silly.
+# System sirf ANDAZA deta hai (suggestedReason) asal samay + jawab se;
+# student ka chuna mistakeReason hi sach hai, suggestion kabhi usey
+# overwrite nahi karta. Thresholds frontend lib/mistakeReason.js se
+# milte hain.
+MISTAKE_REASONS = ("concept", "calculation", "time", "silly")
+# 20s se kam mein galat = padha hi nahi theek se (silly/rushed).
+MISTAKE_FAST_SECONDS = 20
+# Budget (180s) ka dugna kha kar bhi galat = samay mein phansa.
+MISTAKE_SLOW_SECONDS = 2 * MOCK_SECONDS_PER_QUESTION
+
+_NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+_FRACTION_RE = re.compile(r"^(-?\d+(?:\.\d+)?)\s*/\s*(-?\d+(?:\.\d+)?)$")
+
+
+def _parse_option_number(text):
+    """Option text se pehla number (fraction bhi); na mile toh None."""
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip().replace(",", "")
+    frac = _FRACTION_RE.match(stripped)
+    if frac:
+        denominator = float(frac.group(2))
+        return float(frac.group(1)) / denominator if denominator else None
+    match = _NUMBER_RE.search(stripped)
+    return float(match.group(0)) if match else None
+
+
+def _numerically_close(selected_text, correct_text) -> bool:
+    """Chuna jawab sahi ke paas hai = calculation slip ka sanket.
+
+    Sign flip, 10% ke andar, ya 10/100/1000 ke factor par — ye teen
+    asal calculation galtiyon ke aam roop hain. Barabar number close
+    nahi hai (woh sahi hota ya unit ka farq hai, andaza nahi lagayenge).
+    """
+    selected = _parse_option_number(selected_text)
+    correct = _parse_option_number(correct_text)
+    if selected is None or correct is None or selected == correct:
+        return False
+    if correct == 0:
+        return abs(selected) <= 1
+    if selected == -correct:
+        return True
+    ratio = abs(selected / correct)
+    if 0.9 <= ratio <= 1.1:
+        return True
+    return any(
+        abs(ratio - factor) / factor <= 0.02
+        or abs(ratio - 1 / factor) * factor <= 0.02
+        for factor in (10, 100, 1000)
+    )
+
+
+def _suggested_mistake_reason(selected_text, correct_text, is_correct,
+                              selected_index, time_spent_seconds):
+    """Samay + jawab se wajah ka andaza, ya None (student hi chune)."""
+    if is_correct:
+        return None
+    spent = time_spent_seconds if isinstance(
+        time_spent_seconds, int) else None
+    if selected_index is None:
+        # Poora budget kha kar chhoda = samay mein atka; bina samay
+        # data ke chhode sawal ki wajah ka andaza imaandaar nahi.
+        if spent is not None and spent >= MOCK_SECONDS_PER_QUESTION:
+            return "time"
+        return None
+    if _numerically_close(selected_text, correct_text):
+        return "calculation"
+    if spent is None:
+        return None
+    if spent <= MISTAKE_FAST_SECONDS:
+        return "silly"
+    if spent >= MISTAKE_SLOW_SECONDS:
+        return "time"
+    if spent >= MOCK_SECONDS_PER_QUESTION:
+        return "concept"
+    return None
+
+
+def _mistake_review_dates(now: datetime) -> list:
+    # quiz.js wala hi 3/7/14 din ka schedule.
+    return [
+        (now + timedelta(days=days)).isoformat()
+        for days in (3, 7, 14)
+    ]
+
+
+def _mistake_bank_data(existing, uid, question, user_answer,
+                       suggested_reason, reason, source, now):
+    """mistakeBank doc ka data: naya create ya review-cycle reset.
+
+    Deterministic doc id {uid}_{questionId} (DB-04) — ek sawal, ek
+    doc. Dobara galat hone par schedule restart hota hai aur purani
+    chuni wajah saaf hoti hai (nayi galti, nayi wajah); suggestion
+    taaza rehta hai. Caps frontend buildMistakePayload/rules se milte
+    hain taaki client baad mein bhi doc padh/update kar sake.
+    """
+    dates = _mistake_review_dates(now)
+    if existing:
+        return {
+            "userAnswer": (user_answer or "")[:2000],
+            "addedAt": now,
+            "nextReviewDate": dates[0],
+            "reviewSchedule": dates,
+            "reviewCount": 0,
+            "mastered": False,
+            "suggestedReason": suggested_reason,
+            "mistakeReason": reason,
+            "source": source,
+        }
+    return {
+        "userId": uid,
+        "questionId": question["id"],
+        "question": str(question.get("question") or "")[:5000],
+        "options": [
+            str(option)[:1000]
+            for option in (question.get("options") or [])[:10]
+        ],
+        "correctAnswer": str(question.get("correctAnswer") or "")[:2000],
+        "userAnswer": (user_answer or "")[:2000],
+        "explanation": str(question.get("explanation") or "")[:10000],
+        "subject": str(question.get("subject") or "General")[:100],
+        "topic": str(question.get("topic") or "Unknown")[:100],
+        "addedAt": now,
+        "nextReviewDate": dates[0],
+        "reviewSchedule": dates,
+        "reviewCount": 0,
+        "mastered": False,
+        "suggestedReason": suggested_reason,
+        "mistakeReason": reason,
+        "source": source,
+    }
+
 @router.post("/mock/start")
 def mock_start(
     request: Optional[MockStart] = None,
@@ -1724,9 +1887,9 @@ def mock_start(
 ):
     """Start a server-scored mock attempt; returns questions, no key.
 
-    The bank is the whole existing question set (29 questions at P2:
-    Physics 13 / Chemistry 8 / Maths 8) -- ``total`` says so plainly;
-    it is not a 75-question NTA paper until the bank actually grows.
+    A balanced sample of the bank: 25 questions per subject (75
+    total, like an NTA paper) drawn at random from the 162-question
+    JEE Main 2026 bank -- ``total`` says the real size plainly.
     ``difficulty="advanced"`` is the hard_mock enforcement gate: 409
     while that item is coming_soon, 403 without the unlock once it is
     available.
@@ -1802,12 +1965,13 @@ def mock_start(
                         "claimedAtEpoch": now_check,
                     })
                     return response
-        bank = list(load_bank())
         rng = random.SystemRandom()
-        rng.shuffle(bank)
+        bank = pick_balanced(load_bank(), MOCK_QUESTIONS_PER_SUBJECT, rng)
         attempt_id = uuid.uuid4().hex
         now = int(time.time())
-        duration_seconds = len(bank) * MOCK_SECONDS_PER_QUESTION
+        duration_seconds = min(
+            len(bank) * MOCK_SECONDS_PER_QUESTION, MOCK_DURATION_SECONDS
+        )
         expires_at = now + duration_seconds + MOCK_SUBMIT_GRACE_SECONDS
         question_ids = []
         option_orders = {}
@@ -1899,7 +2063,8 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                 status_code=400,
                 detail="Duplicate answer for the same question.",
             )
-        answers[answer.questionId] = answer.selectedIndex
+        answers[answer.questionId] = (
+            answer.selectedIndex, answer.timeSpentSeconds)
     try:
         db = firestore.client()
         user_ref = db.collection("users").document(uid)
@@ -1960,7 +2125,7 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                 )
                 shuffled = [question["options"][i] for i in order]
                 correct_index = shuffled.index(question["correctAnswer"])
-                selected = answers.get(qid)
+                selected, time_spent = answers.get(qid, (None, None))
                 if selected is not None and not (0 <= selected < len(shuffled)):
                     raise HTTPException(
                         status_code=400,
@@ -1978,6 +2143,9 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                 else:
                     incorrect += 1
                     is_correct = False
+                selected_text = (
+                    shuffled[selected] if selected is not None else None
+                )
                 results.append({
                     "questionId": qid,
                     "subject": question["subject"],
@@ -1988,6 +2156,15 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                     "isCorrect": is_correct,
                     "hint": question.get("hint", ""),
                     "explanation": question.get("explanation", ""),
+                    # Gehra analysis: asal samay + wajah ka andaza.
+                    # mistakeReason student baad mein chunta hai
+                    # (POST /users/mock/mistake-reason).
+                    "timeSpentSeconds": time_spent,
+                    "suggestedReason": _suggested_mistake_reason(
+                        selected_text, question["correctAnswer"],
+                        is_correct, selected, time_spent,
+                    ),
+                    "mistakeReason": None,
                 })
 
             total = len(results)
@@ -2026,6 +2203,40 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
                 "newBalance": new_total,
                 "results": results,
             }
+            # Galat/chhode sawal mistakeBank mein — wahi transaction,
+            # taaki score aur revision list kabhi alag kahani na
+            # kahein. Firestore mein saare reads writes se pehle
+            # hote hain, isliye existing docs yahan padho.
+            now_dt = datetime.now(timezone.utc)
+            mistake_writes = []
+            for entry in results:
+                if entry["isCorrect"]:
+                    continue
+                question = bank.get(entry["questionId"])
+                if question is None:
+                    continue
+                order = option_orders.get(entry["questionId"]) or list(
+                    range(len(question["options"]))
+                )
+                shuffled = [question["options"][i] for i in order]
+                user_answer = (
+                    shuffled[entry["selectedIndex"]]
+                    if entry["selectedIndex"] is not None else ""
+                )
+                mistake_ref = db.collection("mistakeBank").document(
+                    f"{uid}_{entry['questionId']}"
+                )
+                existing_doc = txn_get(transaction, mistake_ref)
+                mistake_writes.append((
+                    mistake_ref,
+                    _mistake_bank_data(
+                        existing_doc.exists, uid, question, user_answer,
+                        entry["suggestedReason"], None, "mock", now_dt,
+                    ),
+                ))
+            result["mistakesSaved"] = len(mistake_writes)
+            for mistake_ref, mistake_data in mistake_writes:
+                transaction.set(mistake_ref, mistake_data, merge=True)
             transaction.set(user_ref, user_updates, merge=True)
             transaction.set(
                 attempt_ref,
@@ -2073,6 +2284,100 @@ def mock_submit(request: MockSubmit, current_user: dict = Depends(enforce_write_
         logger.exception("mock submit failed")
         raise HTTPException(status_code=500, detail="Could not submit the mock test. Please try again later.")
 
+
+
+@router.post("/mock/mistake-reason")
+def mock_mistake_reason(request: MockMistakeReason,
+                        current_user: dict = Depends(enforce_write_rate_limit)):
+    """Student ki chuni galti-wajah save karo (concept/calculation/
+    time/silly, ya null = saaf).
+
+    Sirf apne submitted attempt ke galat/chhode sawal par. Wajah
+    attempt result aur mistakeBank dono mein jaati hai; purane
+    attempt (mistake-bank feature se pehle ke) ke liye doc yahin
+    backfill ho jaata hai, taaki tag kabhi khaali jagah par na lage.
+    """
+    uid = require_same_uid(current_user, request.uid)
+    try:
+        db = firestore.client()
+        attempt_ref = db.collection("mockAttempts").document(
+            request.attemptId)
+        bank = bank_by_id()
+
+        def work(transaction):
+            attempt_doc = txn_get(transaction, attempt_ref)
+            attempt = (attempt_doc.to_dict() or {}) if attempt_doc.exists else {}
+            if not attempt_doc.exists or attempt.get("uid") != uid:
+                raise HTTPException(
+                    status_code=404, detail="Mock attempt not found.")
+            if attempt.get("status") != "submitted":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Submit the mock test before tagging mistakes.")
+            result = copy.deepcopy(attempt.get("result") or {})
+            entry = next(
+                (r for r in result.get("results") or []
+                 if r.get("questionId") == request.questionId),
+                None,
+            )
+            if entry is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="That question is not in this attempt.")
+            if entry.get("isCorrect"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="That answer was correct, so it has no mistake reason.")
+            entry["mistakeReason"] = request.reason
+
+            question = bank.get(request.questionId)
+            mistake_ref = db.collection("mistakeBank").document(
+                f"{uid}_{request.questionId}")
+            existing_doc = txn_get(transaction, mistake_ref)
+            in_bank = existing_doc.exists or question is not None
+            transaction.set(
+                attempt_ref, {"result": result}, merge=True)
+            if existing_doc.exists:
+                # Sirf wajah badlo — review schedule student ki
+                # mehnat hai, tag karne se restart nahi hoga.
+                transaction.set(
+                    mistake_ref,
+                    {"mistakeReason": request.reason},
+                    merge=True,
+                )
+            elif question is not None:
+                order = (attempt.get("optionOrders") or {}).get(
+                    request.questionId) or list(
+                    range(len(question["options"])))
+                shuffled = [question["options"][i] for i in order]
+                selected = entry.get("selectedIndex")
+                user_answer = (
+                    shuffled[selected]
+                    if isinstance(selected, int)
+                    and 0 <= selected < len(shuffled) else ""
+                )
+                transaction.set(
+                    mistake_ref,
+                    _mistake_bank_data(
+                        False, uid, question, user_answer,
+                        entry.get("suggestedReason"), request.reason,
+                        "mock", datetime.now(timezone.utc),
+                    ),
+                    merge=True,
+                )
+            return {
+                "success": True,
+                "questionId": request.questionId,
+                "mistakeReason": request.reason,
+                "inMistakeBank": in_bank,
+            }
+
+        return _run_transaction(db, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("mock mistake reason failed")
+        raise HTTPException(status_code=500, detail="Could not save the mistake reason. Please try again later.")
 
 @router.post("/mock-claim")
 def mock_claim_retired(current_user: dict = Depends(enforce_write_rate_limit)):

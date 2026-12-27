@@ -48,18 +48,19 @@ def _answers_for(start_body, correct_ids=(), wrong_ids=()):
 
 def test_mock_start_serves_real_bank_without_answer_key(client):
     body = _start(client)
-    # The whole existing bank is 29 questions -- not 75.
-    assert body["total"] == 29
-    assert len(body["questions"]) == 29
-    assert body["maxScore"] == 29 * 4
-    assert body["durationSeconds"] == body["total"] * 180  # proportional (M13)
+    # Balanced NTA-style paper sampled from the 162-question bank:
+    # 25 per subject, 75 total, 180 minutes.
+    assert body["total"] == 75
+    assert len(body["questions"]) == 75
+    assert body["maxScore"] == 75 * 4
+    assert body["durationSeconds"] == 180 * 60
     subjects = {}
     for q in body["questions"]:
         subjects[q["subject"]] = subjects.get(q["subject"], 0) + 1
         # No answer key / hint / explanation leaks before submit.
         assert set(q) == {"id", "subject", "topic", "question", "options"}
         assert len(q["options"]) == 4
-    assert subjects == {"Physics": 13, "Chemistry": 8, "Maths": 8}
+    assert subjects == {"Physics": 25, "Chemistry": 25, "Maths": 25}
     # Attempt is stored server-side for scoring.
     assert body["attemptId"]
 
@@ -87,7 +88,7 @@ def test_mock_submit_scores_and_awards_server_side(client, db):
     resp = client.post(
         "/api/v1/users/mock/submit",
         json={"attemptId": start["attemptId"], "answers": answers,
-              "correct": 29, "score": 116, "coins": 999999},
+              "correct": 75, "score": 300, "coins": 999999},
         headers=USER1,
     )
     assert resp.status_code == 422, resp.text
@@ -101,15 +102,15 @@ def test_mock_submit_scores_and_awards_server_side(client, db):
     body = resp.json()
     assert body["correct"] == 10
     assert body["incorrect"] == 5
-    assert body["unattempted"] == 14
+    assert body["unattempted"] == 60
     assert body["score"] == 10 * 4 - 5
-    assert body["total"] == 29 and body["maxScore"] == 116
+    assert body["total"] == 75 and body["maxScore"] == 300
     assert body["amountAwarded"] == 50 + 2 * 10
     assert body["coinAwardEligible"] is True
     assert body["newBalance"] == 100 + 70
     assert db.store["users"]["user1"]["jeeCoins"] == 170
     # Answer key is revealed only now, per question.
-    assert len(body["results"]) == 29
+    assert len(body["results"]) == 75
     assert all("correctAnswer" in r and "explanation" in r
                for r in body["results"])
     assert "percentile" not in body  # no cohort data; never invented
