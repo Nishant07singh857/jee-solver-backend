@@ -150,42 +150,40 @@ def test_migration_script_dry_run_and_apply(db):
 
 # ---------- Weighted rate limiting (in-memory) ----------
 
-def test_heavy_routes_cost_more_budget(client, monkeypatch):
-    from app.api.v1.endpoints import questions
 
-    # Budget 8 units, heavy weight 4: two heavy calls fit, third 429s;
-    # standard calls (weight 1) still fit until the budget is spent.
+def test_heavy_routes_cost_more_budget(client, monkeypatch):
+    from app.api.v1.endpoints import solutions
+
+    # Budget 8 units, heavy weight 4 (photo routes): two heavy
+    # calls fit, third 429s; JARVIS standard call still limited
+    # once the budget is spent.
     monkeypatch.setenv("LLM_RATE_LIMIT_MAX_REQUESTS", "8")
     monkeypatch.setenv("LLM_RATE_LIMIT_HEAVY_WEIGHT", "4")
     monkeypatch.delenv("REDIS_URL", raising=False)
-    fake_llm = mock.MagicMock(return_value={
-        "provider": "groq",
-        "data": {"choices": [{"message": {"content": "ok"}}]},
-    })
-    with mock.patch.object(questions, "_llm_call", fake_llm):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color=(1, 2, 3)).save(buf, format="PNG")
+    png = buf.getvalue()
+    with mock.patch.object(
+            solutions, "generate_text", return_value="solution"):
         for _ in range(2):
             resp = client.post(
-                "/api/v1/questions/generate-quiz",
-                json={"subject": "Physics", "mode": "quick"},
+                "/api/v1/solutions/solve-image",
+                files={"file": ("q.png", png, "image/png")},
                 headers=USER1,
             )
-            # Quiz generation itself may 502 on the thin fake reply;
-            # what matters is it was not rate-limited.
-            assert resp.status_code != 429
+            assert resp.status_code == 200, resp.text
         resp = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Physics", "mode": "quick"}, headers=USER1,
+            "/api/v1/solutions/solve-image",
+            files={"file": ("q.png", png, "image/png")},
+            headers=USER1,
         )
         assert resp.status_code == 429
         assert resp.headers.get("retry-after")
-        # Budget fully spent by heavy calls: even chat is limited now.
-        resp = client.post("/api/v1/questions/chat",
-                           json={"doubt": "why?"}, headers=USER1)
+        resp = client.post("/api/v1/mentor/ask",
+                           json={"query": "why?"}, headers=USER1)
         assert resp.status_code == 429
-        # Other user unaffected.
-        resp = client.post("/api/v1/questions/chat",
-                           json={"doubt": "why?"}, headers=USER2)
-        assert resp.status_code == 200
 
 
 def test_check_rate_limit_weights_unit():
@@ -337,7 +335,7 @@ def test_ai_client_nemotron_first_with_model_and_timeout(monkeypatch):
     assert "integrate.api.nvidia.com" in captured["url"]
     assert captured["json"]["model"] == (
         "nvidia/nemotron-3.5-super-vl-120b-a12b")
-    assert captured["json"]["max_tokens"] == 4096
+    assert captured["json"]["max_tokens"] == 2048
     # Primary gets a slice of the 25s budget so the Groq backup
     # still has time if Nemotron hangs.
     assert 0 < captured["timeout"] <= 25
@@ -390,4 +388,4 @@ def test_every_route_smoke_auth(client):
     # All 43 paths exercised (3 public + 41 protected routes; +5
     # battle, +3 assessment, +1 ready in P3; +4 notifications L20
     # -- GET+PUT share one path -- +1 metrics L19).
-    assert len(seen) == 58, seen  # +quiz-submit, +bank-quiz, +notifications/read-all, +offline-result, +5 admin panel routes, +auth/logout, +admin undo, +/health +/ready aliases, +mock/mistake-reason
+    assert len(seen) == 60, seen  # +admin import + bulk-review

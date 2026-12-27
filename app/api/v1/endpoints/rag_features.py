@@ -10,18 +10,13 @@ from app.core.ai_client import (
 from app.core.rag import rag_context
 from app.core.rate_limit import (
     enforce_heavy_llm_rate_limit,
-    enforce_llm_rate_limit,
+    enforce_write_rate_limit,
 )
 from app.core.upload_validation import read_validated_image
-from app.services.quiz_session_cap import enforce_quiz_session_cap
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 import logging
-import random
 import time
-import uuid
-from datetime import datetime, timezone
 import json
-import re
 
 logger = logging.getLogger(__name__)
 
@@ -35,70 +30,6 @@ _SUBJECT = r"^(Physics|Chemistry|Maths)$"
 # into LLM prompts, so instruction-shaped input is rejected outright.
 # Unicode word chars (Hindi topics) plus + = ^ (e.g. "x^2 + y = 1")
 _TOPIC = r"^[\w][\w &(),.'/+^=-]{0,99}$"
-
-
-def _clean(value, cap):
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value[:cap] if value else None
-
-
-def _validate_questions(raw, limit):
-    """LLM output is untrusted: keep only well-formed MCQs, capped."""
-    if not isinstance(raw, list):
-        return []
-    out = []
-    seen = set()
-    for q in raw[:limit]:
-        if not isinstance(q, dict):
-            continue
-        ai = q.get("answer_index")
-        opts = q.get("options")
-        question = _clean(q.get("question"), 5000)
-        if (
-            question is None
-            or (isinstance(opts, list)
-                and len({str(o).strip().lower() for o in opts}) != len(opts))
-            or isinstance(ai, bool)
-            or not isinstance(ai, int)
-            or not isinstance(opts, list)
-            or len(opts) != 4
-            or not (0 <= ai < 4)
-            or any(_clean(o, 1000) is None for o in opts)
-        ):
-            continue
-        key = " ".join(question.lower().split())
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append({
-            "question": question,
-            "options": [o.strip()[:1000] for o in opts],
-            "answer_index": ai,
-            "hint": _clean(q.get("hint"), 2000) or "",
-            "explanation": _clean(q.get("explanation"), 10000) or "",
-        })
-    return out
-
-
-def _validate_flashcards(raw, limit):
-    if not isinstance(raw, list):
-        return []
-    out = []
-    for card in raw[:limit]:
-        if not isinstance(card, dict):
-            continue
-        front = _clean(card.get("front"), 1000)
-        back = _clean(card.get("back"), 2000)
-        if front is None or back is None:
-            continue
-        out.append({
-            "front": front,
-            "back": back,
-            "category": _clean(card.get("category"), 100) or "General",
-        })
-    return out
 
 
 # Overall deadline for endpoints making sequential provider calls
@@ -145,18 +76,8 @@ def _generate(contents, deadline=None) -> str:
     return result
 
 
-def _extract_json_array(raw_text: str) -> str:
-    """Strip code fences / surrounding prose, keep the JSON array span."""
-    raw_text = re.sub(r'```json|```', '', raw_text).strip()
-    start_idx = raw_text.find('[')
-    end_idx = raw_text.rfind(']') + 1
-    if start_idx != -1 and end_idx > start_idx:
-        return raw_text[start_idx:end_idx]
-    return raw_text
-
-
 # ═══════════════════════════════════════════════════════════════════════════════
-# FEATURE 1: Custom Mock Test Generator (NCERT-based)
+# FEATURE 1 (closed): AI mock generation retired -- database bank only
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class _StrictModel(BaseModel):
@@ -169,149 +90,22 @@ class MockTestRequest(_StrictModel):
     num_questions: StrictInt = Field(default=5, ge=3, le=10)  # frontend offers 3/5/8/10
 
 @router.post("/generate-mock-test")
-def generate_mock_test(request: MockTestRequest, current_user: dict = Depends(enforce_heavy_llm_rate_limit)):
+def generate_mock_test(request: MockTestRequest, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Closed: AI mock generation is retired.
+
+    AI is only for JARVIS (mentor) and photo scanning. Mock and
+    practice questions load from the reviewed question bank
+    database (POST /users/mock/start, /questions/bank-quiz).
     """
-    Generates hard, NCERT-based MCQs by first retrieving relevant textbook
-    chunks from the FAISS vector database and then feeding them to the AI provider.
-    """
-    try:
-        # Step 1: Retrieve relevant NCERT content (if RAG configured)
-        ncert_context = re.sub(
-            r'[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]', ' ',
-            rag_context(
-                f"{request.subject} {request.chapter} concepts formulas laws",
-                k=6,
-            ),
-        )
-
-        # Step 2: Build a powerful prompt grounded in NCERT content
-        prompt = f"""You are an elite IIT JEE question setter with 20 years of experience.
-Your task is to generate {request.num_questions} extremely hard MCQ questions for IIT JEE on:
-Subject: {request.subject}
-Chapter: {request.chapter}
-
-{'Use the following official NCERT textbook content as your PRIMARY reference:' if ncert_context else ''}
-{'[NCERT REFERENCE]' if ncert_context else ''}
-{ncert_context if ncert_context else ''}
-
-STRICT RULES:
-1. Each question MUST test deep conceptual understanding, not just memorization.
-2. Use multi-concept integration, assertion-reasoning, or tricky numericals.
-3. All 4 options must be plausible (no obviously wrong options).
-4. Follow the LATEST NTA JEE 2024-25 pattern.
-5. Output ONLY a valid JSON array. No extra text before or after.
-
-JSON Format (return EXACTLY this structure):
-[
-  {{
-    "question": "Full question text here",
-    "options": ["Option A text", "Option B text", "Option C text", "Option D text"],
-    "answer_index": 0,
-    "hint": "Short hint",
-    "explanation": "Detailed step-by-step explanation with the NCERT concept used"
-  }}
-]"""
-
-        raw_text = _generate(prompt).strip()
-
-        raw_text = _extract_json_array(raw_text)
-
-        questions = _validate_questions(
-            json.loads(raw_text), request.num_questions
-        )
-        if not questions:
-            raise HTTPException(
-                status_code=502,
-                detail="AI returned an invalid response. Please try again.",
-            )
-        # Runtime F-1: no answer key to the client. The key is stored
-        # in a server-side quiz session (same shape/collection as
-        # questions/generate-quiz) and scoring happens through
-        # POST /api/v1/questions/quiz-submit {sessionId, answers},
-        # which reveals correctIndex/explanation only after submit
-        # and updates userProgress exactly once.
-        from firebase_admin import firestore
-
-        session_id = uuid.uuid4().hex
-        now = int(time.time())
-        expires_at = now + 2 * 60 * 60
-        stored = []
-        public = []
-        for q in questions:
-            qid = uuid.uuid4().hex
-            stored.append({
-                "id": qid,
-                "subject": request.subject,
-                "topic": request.chapter,
-                "difficulty": "Medium",
-                "question": q["question"],
-                "options": q["options"],
-                "answer_index": q["answer_index"],
-                "correctAnswer": q["options"][q["answer_index"]],
-                "hint": q.get("hint") or None,
-                "explanation": q.get("explanation") or None,
-            })
-            public.append({
-                "id": qid,
-                "question": q["question"],
-                "options": q["options"],
-                "subject": request.subject,
-                "topic": request.chapter,
-                "difficulty": "Medium",
-            })
-        # Aggregate doc-size budget (DB-08): per-field caps do
-        # not bound the whole session doc under Firestore's
-        # 1 MiB limit; truncate stored explanations first.
-        if len(json.dumps(stored, ensure_ascii=False).encode()) > 700_000:
-            for q in stored:
-                if q.get("explanation"):
-                    q["explanation"] = q["explanation"][:500]
-        # DB-20: same per-user active-session cap as generate-quiz.
-        enforce_quiz_session_cap(
-            firestore.client(), current_user["uid"], now=now
-        )
-        firestore.client().collection("quizSessions").document(
-            session_id
-        ).set({
-            "uid": current_user["uid"],
-            "subject": request.subject,
-            "mode": "rag_mock",
-            "status": "in_progress",
-            "schemaVersion": 1,
-            "createdAtEpoch": now,
-            "expiresAtEpoch": expires_at,
-            # Abandoned-doc cleanup only (DB-02): TTL on
-            # cleanupExpiresAt, never expiresAt; both nulled by
-            # quiz-submit on the terminal transition.
-            "expiresAt": datetime.fromtimestamp(expires_at, timezone.utc),
-            "cleanupExpiresAt": datetime.fromtimestamp(
-                expires_at, timezone.utc
-            ),
-            "questions": stored,
-        })
-        return {
-            "success": True,
-            "sessionId": session_id,
-            "subject": request.subject,
-            "chapter": request.chapter,
-            "total": len(public),
-            "expiresAtEpoch": expires_at,
-            "ncert_grounded": bool(ncert_context),
-            "questions": public
-        }
-
-    except HTTPException:
-        raise
-    except json.JSONDecodeError:
-        logger.exception("Mock test generation returned invalid JSON")
-        raise HTTPException(status_code=502, detail="AI returned an invalid response. Please try again.")
-    except Exception:
-        logger.exception("Mock test generation failed")
-        raise HTTPException(status_code=500, detail="Mock test generation is unavailable right now. Please try again later.")
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "AI mock-test generation is closed. Mock questions "
+            "now load from the reviewed question bank database."
+        ),
+    )
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# FEATURE 2: Photo to Official Solution (RAG-powered Doubt Solver)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @router.post("/photo-solve")
@@ -401,7 +195,7 @@ Format your response in clean sections:
         raise HTTPException(status_code=500, detail="Photo solve is unavailable right now. Please try again later.")
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# FEATURE 3: Tinder-Style AI Flashcards (Revision Shorts)
+# FEATURE 3 (closed): AI flashcards retired -- mistake bank revision
 # ═══════════════════════════════════════════════════════════════════════════════
 class FlashcardRequest(_StrictModel):
     subject: str = Field(..., pattern=_SUBJECT)
@@ -409,69 +203,16 @@ class FlashcardRequest(_StrictModel):
     count: StrictInt = Field(default=5, ge=3, le=10)
 
 @router.post("/generate-flashcards")
-def generate_flashcards(request: FlashcardRequest, current_user: dict = Depends(enforce_llm_rate_limit)):
+def generate_flashcards(request: FlashcardRequest, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Closed: AI flashcard generation is retired.
+
+    Revision now uses the student's own mistake bank (spaced
+    repetition); AI is only for JARVIS and photo scanning.
     """
-    Pulls NCERT chunks and converts them into crisp, one-liner flashcards for mobile revision.
-    """
-    try:
-        # Add some randomness to the search query so they don't get
-        # the exact same flashcards twice.
-        random_seed = random.choice(["definition", "formula", "important concept", "exception", "fact"])
-        ncert_context = re.sub(
-            r'[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]', ' ',
-            rag_context(
-                f"{request.subject} {request.topic} {random_seed} NCERT",
-                k=5,
-            ),
-        )
-
-        prompt = f"""You are an IIT JEE Revision expert.
-Create {request.count} short, punchy flashcards for rapid revision on:
-Subject: {request.subject}
-Topic: {request.topic}
-
-{'Use this NCERT text as your primary source:' if ncert_context else ''}
-{ncert_context if ncert_context else ''}
-
-Rules for the flashcards:
-1. They must be extremely short (like a tweet or an Instagram Reel text).
-2. The front should be a question, a missing formula, or a concept name.
-3. The back should be the direct answer, the exact formula, or a punchy explanation.
-4. Output EXACTLY a valid JSON array of objects.
-
-Format:
-[
-  {{
-    "front": "What is the formula for Kinetic Energy?",
-    "back": "KE = 1/2 mv²",
-    "category": "Formula"
-  }}
-]"""
-
-        raw_text = _generate(prompt).strip()
-        raw_text = _extract_json_array(raw_text)
-
-        flashcards = _validate_flashcards(
-            json.loads(raw_text), request.count
-        )
-        if not flashcards:
-            raise HTTPException(
-                status_code=502,
-                detail="AI returned an invalid response. Please try again.",
-            )
-        return {
-            "success": True,
-            "subject": request.subject,
-            "topic": request.topic,
-            "ncert_grounded": bool(ncert_context),
-            "flashcards": flashcards
-        }
-
-    except HTTPException:
-        raise
-    except json.JSONDecodeError:
-        logger.exception("Flashcard generation returned invalid JSON")
-        raise HTTPException(status_code=502, detail="AI returned an invalid response. Please try again.")
-    except Exception:
-        logger.exception("Flashcard generation failed")
-        raise HTTPException(status_code=500, detail="Flashcard generation is unavailable right now. Please try again later.")
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "AI flashcard generation is closed. Revise from your "
+            "mistake bank instead."
+        ),
+    )

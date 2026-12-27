@@ -45,7 +45,7 @@ trust decisions are made.
 4. **AI providers** — NVIDIA Nemotron 3.5 Super VL 120B (main,
    text + photo/vision) with Groq as fast backup, both over plain
    HTTPS behind the one provider layer `app/core/ai_client.py`,
-   for solving, quiz generation, vision and the mentor. Free
+   for JARVIS mentor replies and photo scanning only; AI generation routes are closed (410), questions load from the reviewed database bank. Free
    tiers only; no provider SDK is installed.
    AI output is untrusted input: it is sanitised before storage
    (`app/core/ai_memory.py`) and before rendering (frontend
@@ -96,9 +96,8 @@ only the public `battles` document.
 
 **Store.** `GET /api/v1/users/store/catalog` is the source of truth
 for prices/availability/unlocks; `POST …/store/purchase` checks the
-server balance and deducts server-side. `premium_rag` and
-`hard_mock` are `coming_soon` and return 409 with no charge until
-the features exist.
+server balance and deducts server-side. Only working avatar unlocks are listed; the old `premium_rag` /
+`hard_mock` coming-soon items are removed from the catalog.
 
 **Analytics.** `/progress/*` and `/ml/*` aggregate the student's own
 `quizResults` / `userProgress` records at request time (plain
@@ -115,7 +114,7 @@ predicted rank: a student with no data gets `has_data: false` and
 | `mistakeBank` | client, owner-checked by rules (deterministic `{uid}_{questionId}` dedupe id) | own docs only | revision mistakes |
 | `userBookmarks/{uid}` | client + backend, one canonical details-object shape (legacy `true`/`false` values still read) | own doc only | bookmarks |
 | `userProgress` | backend (attempt counters) + client (revision/bookmark flags only; counters immutable in rules) | own docs only | per-topic progress |
-| `questions` | backend (generate-quiz background save, `generate_questions.py`) | never — docs carry answer keys | shared pool; AI rows quarantined `pending_review` until owner approval |
+| `questions` | backend (admin import, roz 100 tak; `generate_questions.py` retired) | never — docs carry answer keys | shared pool; AI rows quarantined `pending_review` until owner approval |
 | `battles/{id}` | backend only | participants, read-only | public battle state |
 | `battlePrivate/{id}` | backend only | never | battle answer keys |
 | `mockAttempts`, `assessmentAttempts` | backend only | never | attempts + server-held keys/scores |
@@ -182,7 +181,7 @@ retries).
 | Uvicorn (1 worker) | ASGI server; worker count is a rate-limit correctness decision, not a performance default (see above). |
 | Firebase Auth | Students already sign in with it from the browser; the backend only verifies ID tokens, so no password handling exists here at all. |
 | Firestore (Admin SDK) | The frontend already reads/writes student data there directly under rules; one database, no sync layer. Admin SDK bypasses rules, hence server-side ownership checks. |
-| NVIDIA Nemotron VL (HTTPS) | Main model: multimodal (photo solving/examiner) + Hinglish mentor; isolated behind `app/core/ai_client.py`. Free tier. |
+| NVIDIA Nemotron VL (HTTPS) | Main model: multimodal photo scanning + JARVIS Hinglish mentor (AI nowhere else); isolated behind `app/core/ai_client.py`. Free tier. |
 | Groq (HTTPS) | Fast backup when Nemotron fails/times out, including a vision model for photo routes. Free tier. |
 | Redis (optional) | Only job: shared rate-limit counters across instances. Optional so single-instance deploys stay dependency-free. |
 | Pillow | Verifies uploads are real images, enforces pixel caps, strips EXIF before anything reaches a model. (Known CVE with no fix yet — SECURITY.md.) |
@@ -196,12 +195,13 @@ retries).
 main.py                  App assembly: logging+request-id, env validation,
                          security headers/body cap, error shaping, routers,
                          /health (liveness) and /ready (readiness).
-app/api/v1/endpoints/    One router per feature area: questions (AI quiz/
-                         chat/photo), solutions, mentor, examiner,
+app/api/v1/endpoints/    One router per feature area: questions
+                         (database quiz), solutions + rag_features
+                         (photo scanning; generation routes closed
+                         410), mentor (JARVIS), examiner (closed 410),
                          progress, ml (analytics), users (coins/store/
                          battle/mock/streak/leaderboard), assessment,
-                         notifications, rag_features (flashcards/NCERT
-                         mock generation).
+                         notifications, admin (import/review).
 app/core/                Cross-cutting: auth (token verify), firebase_init
                          (env-only credentials, fail-closed), env_validation
                          (startup checks), rate_limit, upload_validation,
@@ -213,12 +213,14 @@ app/services/            analytics_service (real-data aggregation),
                          mock_bank (question bank loader),
                          coin_migration (legacy balance merge),
                          notification_service (in-app + outbox).
-app/data/                mock_question_bank.json — the 29-question bank
+app/data/                mock_question_bank.json — the 162-served-question bank (165 rows)
                          (Physics 13, Chemistry 8, Maths 8) shared by
                          mock/assessment/battle.
 tests/                   pytest suite; Firebase/Nemotron/Groq/Redis all
                          mocked — no real service is ever called.
-scripts/                 Owner-run one-offs (legacy coin backfill).
+scripts/                 Owner-run tools: daily question import,
+                         database dedupe (dry-run first), legacy coin
+                         backfill, secret scan, admin claim, load test.
 knowledge_base/          Textbook PDFs for optional RAG (~89 MB in Git
                          history, LFS for new commits); not in the image.
 firestore.rules          Client security boundary (owner deploys it).

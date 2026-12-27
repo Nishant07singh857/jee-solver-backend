@@ -183,8 +183,9 @@ def test_battle_coins_non_participant_forbidden(client, db):
 
 # ---------- Provider key in header, never URL query ----------
 
+
 def test_nemotron_key_sent_as_header_not_url_query(monkeypatch):
-    from app.api.v1.endpoints import questions
+    from app.core import ai_client
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     captured = {}
@@ -200,8 +201,8 @@ def test_nemotron_key_sent_as_header_not_url_query(monkeypatch):
         captured.update(url=url, headers=headers or {})
         return FakeResponse()
 
-    with mock.patch.object(questions.SESSION, "post", side_effect=fake_post):
-        result = questions._llm_call("prompt")
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=fake_post):
+        result = ai_client.chat_completion("prompt")
     assert result["provider"] == "nemotron"
     assert "?key=" not in captured["url"]
     assert "key=" not in captured["url"]
@@ -209,8 +210,6 @@ def test_nemotron_key_sent_as_header_not_url_query(monkeypatch):
     assert captured["headers"].get("Authorization") == (
         "Bearer " + os.environ["NVIDIA_API_KEY"])
 
-
-# ---------- photo-ai doubt tab contract: solutions/solve-image ----------
 
 def test_solve_image_response_solution_field_matches_frontend(client):
     from app.api.v1.endpoints import solutions

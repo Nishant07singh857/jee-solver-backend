@@ -42,7 +42,7 @@ GROQ_DEFAULT_MODEL = "qwen/qwen3.8-27b"
 GROQ_DEFAULT_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
 
 MAX_PROMPT_CHARS = 100_000
-MAX_OUTPUT_TOKENS = 4096
+MAX_OUTPUT_TOKENS = 2048
 DEFAULT_TIMEOUT_SECONDS = 25
 HARD_TIMEOUT_CAP_SECONDS = 25.0
 # Share of the budget the primary may consume when a backup is
@@ -353,6 +353,14 @@ def chat_completion(contents, timeout_seconds=None, force_json=False,
         if time.monotonic() > deadline:
             saw_timeout = True
             logger.error("%s answered after the deadline", provider["name"])
+            continue
+        if not extract_text({"data": data}):
+            # HTTP 200 with empty/error-shaped content is a provider
+            # failure, not a success: fall through to the backup.
+            logger.error(
+                "%s returned an empty completion; trying backup if any",
+                provider["name"],
+            )
             continue
         return {"provider": provider["name"], "data": data}
 

@@ -141,7 +141,7 @@ Admin credential has full database access.
 | `TRUSTED_PROXY_HOPS` | no (default 1) | no | runtime env | only with `TRUST_PROXY_HEADERS=true` |
 | `READY_CACHE_SECONDS` | no (default 30) | no | runtime env | deep-ready result cache |
 | `ADMIN_ALLOWED_UIDS` / `METRICS_ALLOWED_UIDS` | no | no | runtime env | operator uids for `/api/v1/admin/*` + `/api/v1/metrics` (one shared gate; or grant the `admin` claim via `scripts/set_admin_claim.py`) |
-| `NVIDIA_MODEL` / `GROQ_MODEL` / `EMBEDDING_MODEL_REVISION` | no | no | runtime env | model overrides / RAG embedding pin |
+| `NVIDIA_MODEL` / `GROQ_MODEL` / `GROQ_VISION_MODEL` / `EMBEDDING_MODEL_REVISION` | no | no | runtime env | model overrides / RAG embedding pin |
 | `PORT` | platform-injected | no | set by Render/Cloud Run, do not set manually there | local default 8000; Dockerfile start command binds `$PORT` |
 
 Where the AI keys come from (never invent or reuse a leaked one):
@@ -268,6 +268,11 @@ fields no query uses. Schedule
 `python scripts/notification_worker.py --once` (plus `--reminders`
 daily / `--weekly` weekly) on cron/Cloud Scheduler for the
 notification outbox retry + reminder/weekly creators.
+Dedupe migration (ek sach, ek thikana; docs/DATABASE.md):
+`python scripts/dedupe_migration.py` dry-run pehle (backup
+docs/BACKUP.md), report verify karke hi `--apply`. Roz 100 sawal:
+admin panel/API `POST /api/v1/admin/questions/import` (100/call)
+-> pending_review -> approve/bulk-review -> database quiz serve.
 
 Behind a proxy that sets/strips `X-Forwarded-For` itself, set
 `TRUST_PROXY_HEADERS=true` so the per-IP failed-auth throttle
@@ -331,18 +336,23 @@ announce it, and combine with the key-history purge (§1.4) if you
 are doing both. CI intentionally does not fetch LFS objects —
 tests mock everything and need no PDFs.
 
-## 8. Optional: RAG / store feature flips
+## 8. Daily questions + database operations
 
-- `premium_rag` and `hard_mock` store items are `coming_soon` and
-  cannot be bought. Flip them in the server catalog only when the
-  feature actually works: RAG needs a FAISS index you built
-  (`build_brain.py`, `FAISS_INDEX_PATH`, heavy deps installed in
-  the deployment — see `requirements.txt` header; only load an
-  index you built, it uses pickle deserialisation) and the
-  advanced mock needs a reviewed advanced question set.
-- Pre-existing unlock holders of those items from before they were
-  marked coming-soon: decide refund/compensation; their unlock
-  records still exist.
+- Roz 100 sawal: `python scripts/import_questions.py daily.json`
+  (dry-run report) then `--apply`, or `POST
+  /api/v1/admin/questions/import` (<=100/call). Every row needs an
+  answer key + explanation (solution) and a JEE Main 2026 syllabus
+  topic; rows land quarantined `pending_review`.
+- Review in the admin panel (`GET /admin/questions/review` with
+  cursor paging), approve the day's set with
+  `POST /admin/questions/bulk-review`. Only approved rows serve.
+- Database dedupe: `python scripts/dedupe_database.py` (dry-run
+  report first, Firestore backup/export, then `--apply`).
+- RAG textbook context is optional and off unless the owner builds
+  a FAISS index (`build_brain.py`), mounts it read-only, installs
+  the heavy deps and sets `FAISS_INDEX_PATH`. Only load an index
+  you built — loading is pickle deserialisation. There is no
+  Premium RAG / Advanced Mock store item.
 
 ## 9. Runbooks — running it after launch (owner setup)
 
@@ -417,7 +427,7 @@ below. Nothing in this section is verified live yet.
 
 ### 9.4 Storage: uploads and PDFs (current state)
 
-- **Student photo uploads are not stored.** Examiner/photo-solve
+- **Student photo uploads are not stored.** Photo-scanning (solve-image/photo-solve)
   images are validated (real image, ≤10 MB, ≤25 megapixels, EXIF
   stripped), sent to the model, and discarded. There is no
   Firebase Storage usage in either repo and no uploads bucket to
@@ -464,5 +474,5 @@ first at 10× traffic"):
 
 Rollback for any deploy: redeploy the previous image/commit;
 Firestore data written by a bad deploy is why §9.4 backups matter.
-There is no feature-flag system; `coming_soon` store items and
-env-gated Sentry/RAG are the only switches.
+There is no feature-flag system; env-gated Sentry/RAG are the
+only switches.

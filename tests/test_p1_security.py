@@ -90,8 +90,7 @@ def test_allowed_origins_parsing_drops_wildcard(monkeypatch):
 # ---------- Upload validation ----------
 
 UPLOAD_ENDPOINTS = [
-    "/api/v1/examiner/check-attempt",
-    "/api/v1/rag/photo-solve",
+        "/api/v1/rag/photo-solve",
     "/api/v1/solutions/solve-image",
 ]
 
@@ -122,7 +121,7 @@ def test_upload_too_large_rejected_413(client, path, monkeypatch):
 def test_upload_pixel_bomb_rejected(client, monkeypatch):
     monkeypatch.setenv("MAX_IMAGE_PIXELS", "100")
     resp = client.post(
-        "/api/v1/examiner/check-attempt",
+        "/api/v1/rag/photo-solve",
         files={"file": ("photo.png", _png_bytes((50, 50)), "image/png")},
         headers=USER1,
     )
@@ -130,17 +129,18 @@ def test_upload_pixel_bomb_rejected(client, monkeypatch):
     assert "dimensions" in resp.json()["detail"]
 
 
-def test_upload_valid_image_accepted(client):
-    from app.api.v1.endpoints import examiner
 
-    with _mock_ai(examiner, "Step 2 mein galti hai."):
+def test_upload_valid_image_accepted(client):
+    from app.api.v1.endpoints import solutions
+
+    with _mock_ai(solutions, "Step 2 mein galti hai."):
         resp = client.post(
-            "/api/v1/examiner/check-attempt",
+            "/api/v1/solutions/solve-image",
             files={"file": ("attempt.png", _png_bytes(), "image/png")},
             headers=USER1,
         )
-    assert resp.status_code == 200
-    assert "galti" in resp.json()["feedback"]
+    assert resp.status_code == 200, resp.text
+    assert "galti" in resp.text
 
 
 def test_upload_empty_file_rejected(client):

@@ -258,7 +258,7 @@ def _check_redis(client, bucket_name: str, uid: str, weight: int,
         try:
             client.incrby(key, -weight)
         except Exception:
-            logger.warning("Rate-limit rollback failed for key %s", key)
+            logger.warning("Rate-limit rollback failed")
         retry_after = int(ttl) if ttl and int(ttl) > 0 else window_seconds
         raise _rate_limited(retry_after, bucket_name)
     return key

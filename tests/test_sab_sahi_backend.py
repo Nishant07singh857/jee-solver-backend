@@ -132,38 +132,27 @@ def test_mentor_invalid_key_clean_503_no_raw_leak(client, monkeypatch):
     assert "response" not in resp.json()  # no fabricated answer
 
 
-def test_flashcards_missing_key_clean_503(client, monkeypatch):
+
+def test_flashcards_closed_410_even_without_key(client, monkeypatch):
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     resp = client.post(
         "/api/v1/rag/generate-flashcards",
         json={"subject": "Physics", "topic": "Optics", "count": 3},
         headers=U1)
-    assert resp.status_code == 503, resp.text
-    assert resp.json()["detail"] == (
-        "AI service is not configured right now. "
-        "Please try again later.")
+    assert resp.status_code == 410, resp.text
     assert "flashcards" not in resp.json()
 
 
-def test_flashcards_provider_failure_clean_502(client):
-    from app.api.v1.endpoints import rag_features
-    from app.core.ai_client import AIUnavailable
 
-    with mock.patch.object(
-            rag_features, "generate_text",
-            side_effect=AIUnavailable(RAW_PROVIDER)):
-        resp = client.post(
-            "/api/v1/rag/generate-flashcards",
-            json={"subject": "Physics", "topic": "Optics", "count": 3},
-            headers=U1)
-    assert resp.status_code == 502, resp.text
-    assert resp.json()["detail"] == (
-        "AI service is unavailable right now. Please try again later.")
-    assert "integrate.api.nvidia.com" not in resp.text
+def test_flashcards_closed_410_no_provider_call(client):
+    resp = client.post(
+        "/api/v1/rag/generate-flashcards",
+        json={"subject": "Physics", "topic": "Optics", "count": 3},
+        headers=U1)
+    assert resp.status_code == 410, resp.text
+    assert "mistake bank" in resp.text
 
-
-# ---------------- 1b. provider error mapping (HTTP path) ----------------
 
 class _HttpErrorResponse:
     def __init__(self, status_code, text):
@@ -178,8 +167,7 @@ def _http_error(status, text):
 
 
 def test_llm_call_invalid_key_503_clean(monkeypatch, caplog):
-    from app.api.v1.endpoints import questions
-    from fastapi import HTTPException
+    from app.core import ai_client
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setenv("NVIDIA_API_KEY", FAKE_KEY)
@@ -187,21 +175,17 @@ def test_llm_call_invalid_key_503_clean(monkeypatch, caplog):
     def post(url, headers=None, json=None, timeout=None):
         raise _http_error(401, RAW_PROVIDER + f" {FAKE_KEY}")
 
-    with mock.patch.object(questions.SESSION, "post", side_effect=post):
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=post):
         with caplog.at_level(logging.ERROR):
-            with pytest.raises(HTTPException) as caught:
-                questions._llm_call("prompt")
-    assert caught.value.status_code == 503
-    assert caught.value.detail == (
-        "AI service is not configured right now. "
-        "Please try again later.")
+            with pytest.raises(ai_client.AINotConfigured) as caught:
+                ai_client.chat_completion("prompt")
+    assert RAW_PROVIDER not in str(caught.value)
     assert "Invalid API key" in caplog.text
     assert FAKE_KEY not in caplog.text
 
 
 def test_llm_call_nemotron_invalid_then_groq_invalid_503(monkeypatch):
-    from app.api.v1.endpoints import questions
-    from fastapi import HTTPException
+    from app.core import ai_client
 
     monkeypatch.setenv("GROQ_API_KEY", "gsk_" + "y" * 30)
     monkeypatch.setenv("NVIDIA_API_KEY", FAKE_KEY)
@@ -211,16 +195,14 @@ def test_llm_call_nemotron_invalid_then_groq_invalid_503(monkeypatch):
             raise _http_error(401, "Invalid API Key")
         raise _http_error(401, RAW_PROVIDER)
 
-    with mock.patch.object(questions.SESSION, "post", side_effect=post):
-        with pytest.raises(HTTPException) as caught:
-            questions._llm_call("prompt")
-    assert caught.value.status_code == 503
-    assert "not configured" in caught.value.detail
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=post):
+        with pytest.raises(ai_client.AINotConfigured) as caught:
+            ai_client.chat_completion("prompt")
+    assert RAW_PROVIDER not in str(caught.value)
 
 
 def test_llm_call_quota_502_unavailable(monkeypatch):
-    from app.api.v1.endpoints import questions
-    from fastapi import HTTPException
+    from app.core import ai_client
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setenv("NVIDIA_API_KEY", "test-placeholder")
@@ -228,12 +210,10 @@ def test_llm_call_quota_502_unavailable(monkeypatch):
     def post(url, headers=None, json=None, timeout=None):
         raise _http_error(429, "quota exceeded integrate.api.nvidia.com")
 
-    with mock.patch.object(questions.SESSION, "post", side_effect=post):
-        with pytest.raises(HTTPException) as caught:
-            questions._llm_call("prompt")
-    assert caught.value.status_code == 502
-    assert caught.value.detail == (
-        "AI service is unavailable right now. Please try again later.")
+    with mock.patch.object(ai_client._SESSION, "post", side_effect=post):
+        with pytest.raises(ai_client.AIUnavailable) as caught:
+            ai_client.chat_completion("prompt")
+    assert "integrate.api.nvidia.com" not in str(caught.value)
 
 
 # ---------------- 2 + 4. admin gate, reject reason, undo ----------------
@@ -244,7 +224,7 @@ def _seed_pending(db):
             "subject": "Physics", "topic": "Optics",
             "question": "Pending?", "options": ["a", "b", "c", "d"],
             "answer_index": 1, "correctAnswer": "b",
-            "source": "ai_generated",
+            "explanation": "because b", "source": "admin_import",
             "reviewStatus": "pending_review",
         },
     }

@@ -9,7 +9,6 @@ mock gate, premium_rag mentor context enforcement.
 All external services mocked in conftest.py.
 """
 
-from unittest import mock
 
 from conftest import USER1_TOKEN, USER2_TOKEN, auth_header
 
@@ -228,7 +227,7 @@ def test_mock_submit_expired_attempt_410(client, db):
     assert db.store["users"]["user1"]["jeeCoins"] == 100
 
 
-# ---------- Store catalog + coming_soon honesty ----------
+# ---------- Store catalog honesty ----------
 
 def test_store_catalog_contract(client, db):
     db.store["users"]["user1"].update(
@@ -243,37 +242,24 @@ def test_store_catalog_contract(client, db):
     assert items["avatar_ninja"]["status"] == "available"
     assert items["avatar_ninja"]["unlocked"] is True
     assert items["avatar_einstein"]["unlocked"] is False
-    # Features that do not work yet are not sold as unlocks.
-    assert items["premium_rag"]["status"] == "coming_soon"
-    assert items["hard_mock"]["status"] == "coming_soon"
+    # Removed coming-soon items are not listed at all.
+    assert "premium_rag" not in items
+    assert "hard_mock" not in items
+    assert all(i["status"] == "available" for i in items.values())
     assert client.get("/api/v1/users/store/catalog").status_code == 401
 
 
-def test_coming_soon_items_cannot_be_purchased(client, db):
+def test_removed_items_cannot_be_purchased(client, db):
     db.store["users"]["user1"]["jeeCoins"] = 100000
     for item_id in ("premium_rag", "hard_mock"):
         resp = client.post(
             "/api/v1/users/store/purchase",
             json={"item_id": item_id}, headers=USER1,
         )
-        assert resp.status_code == 409, resp.text
+        assert resp.status_code == 400, resp.text
     # No charge, no unlock.
     assert db.store["users"]["user1"]["jeeCoins"] == 100000
     assert "unlocked_items" not in db.store["users"]["user1"]
-
-
-def test_pre_p2_unlock_of_coming_soon_item_is_kept(client, db):
-    # Someone who bought hard_mock before P2 keeps the unlock record
-    # and re-"buying" charges nothing.
-    db.store["users"]["user1"].update(
-        {"jeeCoins": 300, "unlocked_items": ["hard_mock"]})
-    resp = client.post(
-        "/api/v1/users/store/purchase",
-        json={"item_id": "hard_mock"}, headers=USER1,
-    )
-    assert resp.status_code == 200
-    assert resp.json()["alreadyUnlocked"] is True
-    assert db.store["users"]["user1"]["jeeCoins"] == 300
 
 
 # ---------- Avatar enforcement ----------
@@ -335,58 +321,14 @@ def test_purchase_then_avatar_end_to_end(client, db):
     assert resp.status_code == 200
 
 
-# ---------- Advanced mock gate (hard_mock enforcement) ----------
+# ---------- Advanced mock closed ----------
 
-def test_advanced_mock_coming_soon_409(client, db):
-    # Even a pre-P2 unlock holder gets the honest coming-soon answer:
-    # there is no advanced question set yet.
+def test_advanced_mock_closed_410(client, db):
+    # No advanced set exists and the hard_mock item is removed:
+    # honest 410 even for a legacy unlock holder.
     db.store["users"]["user1"]["unlocked_items"] = ["hard_mock"]
     resp = client.post(
         "/api/v1/users/mock/start",
         json={"difficulty": "advanced"}, headers=USER1,
     )
-    assert resp.status_code == 409
-
-
-def test_advanced_mock_gate_enforces_unlock_when_available(client, db, monkeypatch):
-    from app.api.v1.endpoints import users
-
-    monkeypatch.setitem(users.STORE_CATALOG["hard_mock"], "status", "available")
-    # Without the unlock: 403.
-    resp = client.post(
-        "/api/v1/users/mock/start",
-        json={"difficulty": "advanced"}, headers=USER1,
-    )
-    assert resp.status_code == 403
-    # With the unlock: starts.
-    db.store["users"]["user1"]["unlocked_items"] = ["hard_mock"]
-    resp = client.post(
-        "/api/v1/users/mock/start",
-        json={"difficulty": "advanced"}, headers=USER1,
-    )
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["difficulty"] == "advanced"
-
-
-# ---------- premium_rag enforcement in mentor context size ----------
-
-def test_premium_rag_unlock_widens_mentor_context(client, db):
-    from app.api.v1.endpoints import mentor
-
-    seen_k = []
-
-    def fake_rag_context(query, k, max_chars=6000):
-        seen_k.append(k)
-        return "textbook chunk"
-
-    with mock.patch.object(mentor, "rag_context", fake_rag_context), \
-            mock.patch.object(mentor, "generate_text",
-                              return_value="samajh gaya bhai"):
-        resp = client.post("/api/v1/mentor/ask",
-                           json={"query": "rotation?"}, headers=USER1)
-        assert resp.status_code == 200
-        db.store["users"]["user1"]["unlocked_items"] = ["premium_rag"]
-        resp = client.post("/api/v1/mentor/ask",
-                           json={"query": "rotation?"}, headers=USER1)
-        assert resp.status_code == 200
-    assert seen_k == [2, 5]  # standard vs premium context chunks
+    assert resp.status_code == 410

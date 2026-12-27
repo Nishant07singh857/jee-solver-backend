@@ -237,20 +237,6 @@
       "queryScope": "COLLECTION"
     },
     {
-      "collectionGroup": "mistakeBank",
-      "fields": [
-        {
-          "fieldPath": "userId",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "mastered",
-          "order": "ASCENDING"
-        }
-      ],
-      "queryScope": "COLLECTION"
-    },
-    {
       "collectionGroup": "battles",
       "fields": [
         {
@@ -373,6 +359,24 @@
         }
       ],
       "queryScope": "COLLECTION"
+    },
+    {
+      "collectionGroup": "assessmentAttempts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "uid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "submittedAtEpoch",
+          "order": "DESCENDING"
+        }
+      ]
     }
   ]
 }

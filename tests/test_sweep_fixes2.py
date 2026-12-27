@@ -6,12 +6,9 @@ Har finding ke liye kam se kam ek pin test. Sab mock hai
 
 import io
 import json
-import time
 from pathlib import Path
-from unittest import mock
 
 import pytest
-from fastapi import HTTPException
 from PIL import Image
 
 from conftest import USER1_TOKEN, USER2_TOKEN, auth_header
@@ -33,55 +30,46 @@ def _llm_payload(n=10):
 
 # --- Practice PYQ / Coaching modes (exact frontend payloads) ---
 
-def test_pyq_mode_exact_frontend_payload_works(client, db):
-    from app.api.v1.endpoints import questions
 
-    with mock.patch.object(questions, "_llm_call",
-                           return_value=_llm_payload()):
-        resp = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Physics", "mode": "pyq",
-                  "topic": "pyq_2024"},
-            headers=USER1,
-        )
+def test_pyq_mode_serves_real_bank_year_questions(client, db):
+    resp = client.post(
+        "/api/v1/questions/generate-quiz",
+        json={"subject": "Physics", "mode": "pyq",
+              "topic": "pyq_2024"},
+        headers=USER1,
+    )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["mode"] == "pyq"
-    assert body["total"] == 10
-    # Imaandaar label: AI style, real paper nahi.
-    assert "AI-generated" in body["quizTitle"]
-    assert "not a real previous-year" in body["message"]
+    assert body["total"] >= 1
+    assert "2024" in body["quizTitle"]
+    assert "AI-generated" not in body["quizTitle"]
+    assert "database" in body["message"]
     assert all("correctAnswer" not in q for q in body["questions"])
-    assert all(q["hint"] == "h" for q in body["questions"])
 
 
-def test_coaching_mode_exact_frontend_payload_works(client, db):
-    from app.api.v1.endpoints import questions
 
-    with mock.patch.object(questions, "_llm_call",
-                           return_value=_llm_payload()):
-        resp = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Physics", "mode": "coaching",
-                  "topic": "coaching_FIITJEE"},
-            headers=USER1,
-        )
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["mode"] == "coaching"
+def test_coaching_mode_closed_honest_410(client, db):
+    resp = client.post(
+        "/api/v1/questions/generate-quiz",
+        json={"subject": "Physics", "mode": "coaching",
+              "topic": "coaching_FIITJEE"},
+        headers=USER1,
+    )
+    assert resp.status_code == 410, resp.text
+    assert "question bank" in resp.text
 
 
-def test_pyq_coaching_bad_topic_is_400_not_422(client):
+
+def test_pyq_bad_topic_is_400_not_422(client):
     for payload in (
         {"subject": "Physics", "mode": "pyq", "topic": "pyq_abc"},
         {"subject": "Physics", "mode": "pyq", "topic": "2024"},
-        {"subject": "Physics", "mode": "coaching", "topic": "FIITJEE"},
     ):
         resp = client.post("/api/v1/questions/generate-quiz",
                            json=payload, headers=USER1)
         assert resp.status_code == 400, resp.text
 
-
-# --- JARVIS save-memory long query ---
 
 def test_save_memory_long_voice_query_trimmed_not_rejected(client, db):
     long_topic = " ".join(["rotation"] * 60)  # ~540 chars
@@ -110,28 +98,27 @@ def test_bank_has_no_duplicate_options():
 
 # --- AI pool quarantine + dedupe ---
 
-def test_ai_questions_quarantined_and_deduped(client, db):
+
+def test_imported_questions_quarantined_and_deduped(client, db):
     from app.api.v1.endpoints import questions
 
-    with mock.patch.object(questions, "_llm_call",
-                           return_value=_llm_payload(5)):
-        resp = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Physics", "mode": "quick"},
-            headers=USER1,
-        )
-    assert resp.status_code == 200, resp.text
-    pooled = list(db.store["questions"].values())
-    assert pooled
-    assert all(q["reviewStatus"] == "pending_review" for q in pooled)
-    assert all(q["source"] == "ai_generated" for q in pooled)
-    # Quarantined rows are never served from the pool to others.
-    assert questions._valid_bank_question(pooled[0]) is None
+    pooled = [{
+        "id": None, "subject": "Physics", "topic": "Optics",
+        "question": "Imported Q?", "options": ["a", "b", "c", "d"],
+        "answer_index": 1, "hint": "h", "explanation": "e",
+        "difficulty": "Medium",
+    }]
+    saved = questions.enrich_and_save_questions(pooled)
+    assert saved == 1
+    rows = list(db.store["questions"].values())
+    assert rows[0]["reviewStatus"] == "pending_review"
+    assert rows[0]["source"] == "admin_import"
+    assert "correctAnswer" not in rows[0]  # answer_index ek sach
+    assert questions._valid_bank_question(rows[0]) is None
     assert questions._valid_bank_question(
-        pooled[0], allow_quarantined=True) is not None
-    # Dedupe: saving the same content again adds nothing.
+        rows[0], allow_quarantined=True) is not None
     before = len(db.store["questions"])
-    questions.enrich_and_save_questions(pooled)
+    assert questions.enrich_and_save_questions(pooled) == 0
     assert len(db.store["questions"]) == before
 
 
@@ -147,18 +134,19 @@ def test_normalize_rejects_duplicate_options():
 
 # --- Server quizResults + rules forge band ---
 
-def test_quiz_submit_writes_server_quiz_result_once(client, db):
-    from app.api.v1.endpoints import questions
 
-    with mock.patch.object(questions, "_llm_call",
-                           return_value=_llm_payload(5)):
-        body = client.post(
-            "/api/v1/questions/generate-quiz",
-            json={"subject": "Physics", "mode": "quick"},
-            headers=USER1,
-        ).json()
-    answers = [{"questionId": q["id"], "selectedIndex": 1}
-               for q in body["questions"]]
+def test_quiz_submit_writes_server_quiz_result_once(client, db):
+    body = client.post(
+        "/api/v1/questions/generate-quiz",
+        json={"subject": "Physics", "mode": "quick"},
+        headers=USER1,
+    ).json()
+    # Answer from the server session key (test-only peek).
+    session = db.store["quizSessions"][body["sessionId"]]
+    answers = [{
+        "questionId": q["id"],
+        "selectedIndex": q["answer_index"],
+    } for q in session["questions"]]
     resp = client.post(
         "/api/v1/questions/quiz-submit",
         json={"sessionId": body["sessionId"], "answers": answers},
@@ -170,15 +158,13 @@ def test_quiz_submit_writes_server_quiz_result_once(client, db):
     record = next(iter(results.values()))
     assert record["userId"] == "user1"
     assert record["source"] == "server"
-    assert record["correctAnswers"] == 5
-    # Repeat submit: still exactly one result doc.
+    assert record["correctAnswers"] == body["total"]
     client.post(
         "/api/v1/questions/quiz-submit",
         json={"sessionId": body["sessionId"], "answers": answers},
         headers=USER1,
     )
     assert len(db.store["quizResults"]) == 1
-    # Progress analytics now sees the AI quiz.
     overall = client.get("/api/v1/progress/overall/user1",
                          headers=USER1).json()["data"]
     assert overall["has_data"] is True
@@ -279,35 +265,23 @@ def test_auth_uses_check_revoked(client, monkeypatch):
 
 # --- Explanation / chat honest errors ---
 
-def test_explanation_and_chat_honest_errors(client):
-    from app.api.v1.endpoints import questions
 
-    def boom(*args, **kwargs):
-        raise HTTPException(status_code=502, detail="AI down")
-
-    with mock.patch.object(questions, "_llm_call", side_effect=boom):
-        resp = client.post(
-            "/api/v1/questions/generate-explanation",
-            json={"question": "Q?", "options": ["a"],
-                  "correctAnswer": "a"},
-            headers=USER1,
-        )
-        assert resp.status_code == 502
-        resp = client.post(
-            "/api/v1/questions/chat",
-            json={"doubt": "why?"},
-            headers=USER1,
-        )
-        assert resp.status_code == 502
-    assert client.post(
-        "/api/v1/questions/chat", json={"doubt": "   "},
-        headers=USER1).status_code == 400
-    assert client.post(
+def test_explanation_and_chat_closed_honest_410(client):
+    resp = client.post(
         "/api/v1/questions/generate-explanation",
-        json={"question": "   "}, headers=USER1).status_code == 400
+        json={"question": "Q?", "options": ["a"],
+              "correctAnswer": "a"},
+        headers=USER1,
+    )
+    assert resp.status_code == 410, resp.text
+    resp = client.post(
+        "/api/v1/questions/chat",
+        json={"doubt": "why?"},
+        headers=USER1,
+    )
+    assert resp.status_code == 410, resp.text
+    assert "JARVIS" in resp.text
 
-
-# --- Bookmark cap + record-progress bank id ---
 
 def test_bookmark_cap_enforced(client, db):
     db.store["userBookmarks"] = {

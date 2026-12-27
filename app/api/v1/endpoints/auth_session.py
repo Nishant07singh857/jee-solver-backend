@@ -42,5 +42,5 @@ def logout(current_user: dict = Depends(enforce_write_rate_limit)):
                 "Please try again."
             ),
         ) from None
-    logger.info("refresh tokens revoked for uid %s", uid)
+    logger.info("refresh tokens revoked")
     return {"success": True, "revoked": True}
