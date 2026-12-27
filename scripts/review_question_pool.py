@@ -17,11 +17,14 @@ Teen mode (dry-run default, likhna sirf ``--apply`` se):
    {"id", "decision": "approved"|"rejected",
     "level": "top"|"medium"|"light"|"wrong",
     "reason"?, "corrected": {"answer_index"?, "explanation"?,
-    "topic"?, "question"?, "options"?}}
-   Niyam code mein bandhe hain:
-   - approve sirf level top/medium par; light approve tabhi jab
-     ``corrected.question`` se upgrade kiya gaya ho; wrong kabhi
-     approve nahi (sahi karke medium/top banana padega).
+    "hint"?, "topic"?, "question"?, "options"?, "subject"?}}
+   Niyam code mein bandhe hain (user: "baki sab delete kar dena"):
+   - approve sirf level top/medium par, hint + deep explanation ke
+     saath; light approve tabhi jab ``corrected.question`` se
+     upgrade kiya gaya ho; wrong kabhi approve nahi.
+   - reject = DELETE: pehle ``questionReviewAudit`` collection mein
+     poora snapshot + wajah/level ka audit record, phir ``questions``
+     se document delete. Sirf sahi top/medium sawal pool mein rahenge.
    - approve se pehle wahi ``_approval_problem`` gate jo admin
      panel chalata hai (syllabus topic, 4 alag option, jawab key,
      explanation lazmi).
@@ -46,6 +49,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 LEVELS = ("top", "medium", "light", "wrong")
 REVIEWER = "pool-review-pipeline"
+AUDIT_COLLECTION = "questionReviewAudit"
+CORRECTED_KEYS = ("answer_index", "explanation", "hint", "topic",
+                  "question", "options", "subject")
 
 
 def effective_status(row: dict) -> str:
@@ -131,8 +137,7 @@ def check_decision(row: dict, decision: dict,
     corrected = decision.get("corrected") or {}
     if not isinstance(corrected, dict):
         return "corrected must be an object", None
-    allowed = {"answer_index", "explanation", "topic", "question",
-               "options", "subject"}
+    allowed = set(CORRECTED_KEYS)
     if set(corrected) - allowed:
         return f"corrected keys allowed: {sorted(allowed)}", None
     merged = {**row, **corrected}
@@ -150,12 +155,88 @@ def check_decision(row: dict, decision: dict,
     problem = structural_problem(merged)
     if problem:
         return f"approve gate: {problem}", None
+    hint = merged.get("hint")
+    if not isinstance(hint, str) or not hint.strip():
+        return "approve gate: hint lazmi hai (student pehle hint dekhe)", None
     return None, merged
 
 
 def level_summary(decisions: list[dict]) -> dict:
     counts = Counter(d.get("level") for d in decisions)
     return {level: counts.get(level, 0) for level in LEVELS}
+
+
+def audit_record(row: dict, decision: dict) -> dict:
+    """Delete se pehle ka audit snapshot: sawal + faisla + wajah."""
+    return {
+        "questionId": row["id"],
+        "action": "deleted_after_reject",
+        "level": decision["level"],
+        "reason": decision["reason"].strip()[:500],
+        "reviewedBy": REVIEWER,
+        "reviewedAtEpoch": int(time.time()),
+        "subject": row.get("subject"),
+        "topic": row.get("topic"),
+        "source": row.get("source"),
+        "snapshot": {k: v for k, v in row.items() if k != "id"},
+    }
+
+
+def apply_decisions(db, rows, decisions, duplicate_ids, apply=False):
+    """Faisle lagao. Reject = audit record + delete (dry-run default).
+
+    Audit pehle likha jata hai, delete baad mein: beech mein rukawat
+    aaye toh bhi record bacha rahega aur dobara chalane par audit id
+    wahi (question id) hone se duplicate audit nahi banega.
+    """
+    by_id = {row["id"]: row for row in rows}
+    approved = deleted = 0
+    errors = []
+    for decision in decisions:
+        row = by_id.get(decision.get("id"))
+        if row is None:
+            errors.append({"id": decision.get("id"),
+                           "error": "pool mein nahi mila"})
+            continue
+        error, merged = check_decision(row, decision, duplicate_ids)
+        if error:
+            errors.append({"id": row["id"], "error": error})
+            continue
+        if apply:
+            if decision["decision"] == "rejected":
+                db.collection(AUDIT_COLLECTION).document(
+                    row["id"]).set(audit_record(row, decision))
+                db.collection("questions").document(row["id"]).delete()
+            else:
+                from firebase_admin import firestore
+                update = {
+                    "reviewStatus": "approved",
+                    "reviewLevel": decision["level"],
+                    "reviewedBy": REVIEWER,
+                    "reviewedAt": firestore.SERVER_TIMESTAMP,
+                    "reviewedAtEpoch": int(time.time()),
+                    "lastReviewAction": "approved",
+                    "reviewReason": firestore.DELETE_FIELD,
+                }
+                for key in CORRECTED_KEYS:
+                    if key in (decision.get("corrected") or {}):
+                        update[key] = merged[key]
+                db.collection("questions").document(row["id"]).set(
+                    update, merge=True)
+        if decision["decision"] == "approved":
+            approved += 1
+        else:
+            deleted += 1
+    return {
+        "mode": "apply" if apply else "dry-run",
+        "decisions": len(decisions),
+        "approved": approved,
+        "deleted": deleted,
+        "audited": deleted,
+        "levels": level_summary(decisions),
+        "errors": errors,
+    }
+
 
 
 def _load_pool(db) -> list[dict]:
@@ -207,7 +288,7 @@ def main(argv=None) -> int:
         batch = select_batch(rows, args.size, exclude)
         fields = ("id", "subject", "topic", "question", "options",
                   "answer_index", "correctAnswer", "explanation",
-                  "difficulty", "source")
+                  "hint", "difficulty", "source")
         with open(args.out, "w", encoding="utf-8") as handle:
             for row in batch:
                 handle.write(json.dumps(
@@ -221,56 +302,15 @@ def main(argv=None) -> int:
         }, indent=2))
         return 0
 
-    # apply-decisions
+    # apply-decisions: reject = audit + delete, approve = stamp.
     decisions = [json.loads(line) for line in
                  Path(args.infile).read_text(encoding="utf-8").splitlines()
                  if line.strip()]
-    by_id = {row["id"]: row for row in rows}
-    duplicate_ids = {d["id"] for d in report["duplicates"]}
-    approved = rejected = 0
-    errors = []
-    for decision in decisions:
-        row = by_id.get(decision.get("id"))
-        if row is None:
-            errors.append({"id": decision.get("id"),
-                           "error": "pool mein nahi mila"})
-            continue
-        error, merged = check_decision(row, decision, duplicate_ids)
-        if error:
-            errors.append({"id": row["id"], "error": error})
-            continue
-        if args.apply:
-            from firebase_admin import firestore
-            update = {
-                "reviewStatus": decision["decision"],
-                "reviewLevel": decision["level"],
-                "reviewedBy": REVIEWER,
-                "reviewedAt": firestore.SERVER_TIMESTAMP,
-                "reviewedAtEpoch": int(time.time()),
-                "lastReviewAction": decision["decision"],
-                "reviewReason": (
-                    decision["reason"].strip()[:500]
-                    if decision["decision"] == "rejected"
-                    else firestore.DELETE_FIELD),
-            }
-            for key in ("answer_index", "explanation", "topic",
-                        "question", "options", "subject"):
-                if key in (decision.get("corrected") or {}):
-                    update[key] = merged[key]
-            db.collection("questions").document(row["id"]).set(
-                update, merge=True)
-        if decision["decision"] == "approved":
-            approved += 1
-        else:
-            rejected += 1
-    print(json.dumps({
-        "mode": "apply" if args.apply else "dry-run",
-        "decisions": len(decisions),
-        "approved": approved, "rejected": rejected,
-        "levels": level_summary(decisions),
-        "errors": errors,
-    }, indent=2, ensure_ascii=False))
-    return 1 if errors else 0
+    result = apply_decisions(
+        db, rows, decisions,
+        {d["id"] for d in report["duplicates"]}, apply=args.apply)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 1 if result["errors"] else 0
 
 
 if __name__ == "__main__":
