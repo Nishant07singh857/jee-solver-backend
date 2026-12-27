@@ -172,6 +172,18 @@ class QuizSubmitRequest(_StrictModel):
     answers: List[QuizAnswer] = Field(default_factory=list, max_length=100)
 
 
+class QuizCheckRequest(_StrictModel):
+    """Instant practice check: pehla jawab lock, turant feedback."""
+
+    sessionId: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    questionId: str = Field(
+        ..., min_length=1, max_length=200, pattern=r"^[^/]+$"
+    )
+    selectedIndex: StrictInt = Field(..., ge=0, le=10)
+
+
 # ---------- Helpers ----------
 def _get_db():
     """Firestore client, resolved lazily.
@@ -1270,6 +1282,100 @@ Format the text beautifully with clear paragraph breaks. Use standard unicode fo
         )
     return {"explanation": text}
 
+@router.post("/quiz-check")
+def quiz_check(req: QuizCheckRequest, current_user: dict = Depends(enforce_write_rate_limit)):
+    """Instant practice feedback: first answer locks, turant result.
+
+    Practice/learning flow ke liye: jawab chunte hi sahi/galat,
+    sahi jawab aur solution milta hai. Pehla check session me lock
+    ho jata hai -- dobara check (dusra option bhi) wahi locked
+    result deta hai, aur quiz-submit unhi locked jawabon se score
+    karta hai, isliye reveal ke baad jawab badal kar score nahi
+    badhaya ja sakta. Progress/coins yahan NAHI badhte; woh sirf
+    quiz-submit par ek baar hota hai. Timed mock/assessment is
+    endpoint ka istemal nahi karte (alag collections/flows).
+    Unknown/dusre ka session -> 404, expired -> 410, submitted
+    session par check -> 409 (result pehle se reveal hai).
+    """
+    uid = current_user["uid"]
+    client = _get_db()
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Quiz storage is temporarily unavailable. "
+                   "Please try again later.",
+        )
+    session_ref = client.collection("quizSessions").document(req.sessionId)
+
+    def work(transaction):
+        doc = txn_get(transaction, session_ref)
+        session = (doc.to_dict() or {}) if doc.exists else {}
+        if not doc.exists or session.get("uid") != uid:
+            raise HTTPException(
+                status_code=404, detail="Quiz session not found."
+            )
+        if session.get("status") == "submitted":
+            raise HTTPException(
+                status_code=409,
+                detail="This quiz is already submitted.",
+            )
+        try:
+            expires_at = int(session.get("expiresAtEpoch", 0))
+        except (TypeError, ValueError):
+            expires_at = 0
+        if int(time.time()) > expires_at:
+            raise HTTPException(
+                status_code=410,
+                detail="This quiz session has expired. Start a new quiz.",
+            )
+        questions = session.get("questions") or []
+        question = next(
+            (q for q in questions if q.get("id") == req.questionId), None
+        )
+        if question is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Question is not in this quiz.",
+            )
+        locked = list(session.get("lockedChecks") or [])
+        for row in locked:
+            if row.get("questionId") == req.questionId:
+                return {**row, "alreadyChecked": True}
+        options = question.get("options") or []
+        if not (0 <= req.selectedIndex < len(options)):
+            raise HTTPException(
+                status_code=400,
+                detail="Selected option index is out of range.",
+            )
+        correct_index = question.get("answer_index")
+        row = {
+            "questionId": req.questionId,
+            "selectedIndex": req.selectedIndex,
+            "correctIndex": correct_index,
+            "correctAnswer": question.get("correctAnswer"),
+            "isCorrect": req.selectedIndex == correct_index,
+            "explanation": question.get("explanation"),
+            "hint": question.get("hint"),
+            "checkedAtEpoch": int(time.time()),
+        }
+        locked.append(row)
+        transaction.set(
+            session_ref, {"lockedChecks": locked}, merge=True
+        )
+        return {**row, "alreadyChecked": False}
+
+    try:
+        return _run_quiz_transaction(client, work)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("quiz check failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not check the answer. Please try again later.",
+        ) from None
+
+
 @router.post("/quiz-submit")
 def quiz_submit(req: QuizSubmitRequest, current_user: dict = Depends(enforce_write_rate_limit)):
     """Score a quiz session server-side; reveal the key only now.
@@ -1330,6 +1436,11 @@ def quiz_submit(req: QuizSubmitRequest, current_user: dict = Depends(enforce_wri
 
         questions = session.get("questions") or []
         known_ids = {q.get("id") for q in questions}
+        # Instant-check par lock hue jawab final hain: reveal ke
+        # baad client dusra index bheje toh bhi locked hi score hoga.
+        for row in session.get("lockedChecks") or []:
+            if row.get("questionId") in known_ids:
+                answers[row["questionId"]] = row.get("selectedIndex")
         if set(answers) - known_ids:
             raise HTTPException(
                 status_code=400,
