@@ -172,7 +172,7 @@ def _load_all_locked() -> list[dict]:
             )
         # Duplicate options (sweep H3) make index scoring unfair:
         # two identical correct options, only the first counted.
-        if len({o.strip().lower() for o in options}) != 4:
+        if len({o.strip() for o in options}) != 4:
             raise ValueError(
                 f"Mock question {qid}: duplicate options are not allowed"
             )
@@ -218,7 +218,7 @@ def _normalized_row(entry: dict) -> Optional[dict]:
     if any(_clean(o, 1000) is None for o in opts):
         return None
     options = [o.strip()[:1000] for o in opts]
-    if len({o.lower() for o in options}) != 4:
+    if len({o.strip() for o in options}) != 4:
         return None
     correct = _clean(entry.get("correctAnswer"), 1000)
     if correct is None or correct not in options:
