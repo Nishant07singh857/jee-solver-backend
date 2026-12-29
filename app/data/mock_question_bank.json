@@ -1,12 +1,12 @@
 {
  "_meta": {
-  "source": "Legacy 29 questions (frontend/data/*Questions.json, re-verified and corrected 2026-12-27), original questions written for the JEE Main 2026 syllabus (3 per syllabus unit), plus verified daily rounds of 2026-12-27 (100: Physics 34, Chemistry 33, Maths 33) and 2026-12-28 (100: Physics 30, Chemistry 30, Maths 40). Questions whose topic was removed from JEE Main but kept in JEE Advanced carry syllabus='jee-advanced-only' and are not served.",
-  "total": 365,
-  "servedTotal": 362,
+  "source": "Legacy 29 questions (frontend/data/*Questions.json, re-verified and corrected 2026-12-27), original questions written for the JEE Main 2026 syllabus (3 per syllabus unit), plus verified daily rounds of 2026-12-27 (100: Physics 34, Chemistry 33, Maths 33), 2026-12-28 (100: Physics 30, Chemistry 30, Maths 40) and 2026-12-29 (100: Physics 30, Chemistry 35, Maths 35). Questions whose topic was removed from JEE Main but kept in JEE Advanced carry syllabus='jee-advanced-only' and are not served.",
+  "total": 465,
+  "servedTotal": 462,
   "bySubject": {
-   "Physics": 124,
-   "Chemistry": 123,
-   "Maths": 115
+   "Physics": 154,
+   "Chemistry": 158,
+   "Maths": 150
   },
   "note": "Served bank = jee-main-2026 questions only. Grow it only with reviewed questions (daily rounds ship through this bank until Firestore pool sync is available); mock/assessment sample balanced papers from the bank instead of serving it whole."
  },
@@ -5599,13 +5599,13 @@
    "question": "Which statement about lanthanoid oxidation states is correct?",
    "options": [
     "Gd3+ is strongly oxidising due to 4f7",
-    "Ce4+ is a strong oxidising agent tending to +3, while Eu2+ is reducing, tending to Eu3+ with half-filled 4f7",
+    "Ce4+ is a strong oxidising agent tending to +3, while Eu2+ (4f7) is reducing, tending to Eu3+ (4f6)",
     "Ce4+ is strongly reducing and Eu2+ strongly oxidising",
     "All lanthanoids show only +3 with no exceptions"
    ],
-   "correctAnswer": "Ce4+ is a strong oxidising agent tending to +3, while Eu2+ is reducing, tending to Eu3+ with half-filled 4f7",
+   "correctAnswer": "Ce4+ is a strong oxidising agent tending to +3, while Eu2+ (4f7) is reducing, tending to Eu3+ (4f6)",
    "hint": "Recall empty/half-filled f stability.",
-   "explanation": "Ce4+ (4f0) gains electron to common +3 state: strong oxidiser. Eu2+ loses electron to Eu3+ (4f7): reducing.\nCommon mistake: Assuming Eu2+ is inert due to half-filled shell.",
+   "explanation": "Ce4+ (4f0) gains an electron to reach the common +3 state (Ce3+, 4f1): strong oxidiser. Eu2+ (4f7) loses an electron to form Eu3+ (4f6), so Eu2+ acts as a reducing agent despite its half-filled shell.\nCommon mistake: Assuming Eu2+ is inert due to its half-filled 4f7 shell, or writing Eu3+ as 4f7.",
    "syllabus": "jee-main-2026",
    "source": "daily-2026-12-28"
   },
@@ -6580,6 +6580,1806 @@
    "explanation": "sin A = 3/5 so cos A = 4/5; cos B = 12/13 so sin B = 5/13. Then sin(A + B) = sin A cos B + cos A sin B = (3/5)(12/13) + (4/5)(5/13) = 36/65 + 20/65 = 56/65. Since A and B are both acute and A + B is less than pi/2 (sin(A + B) < 1 with cos(A + B) = 33/65 > 0), A + B = sin^(-1)(56/65). Common mistake: swapping sin B and cos B when applying the addition formula.",
    "syllabus": "jee-main-2026",
    "source": "daily-2026-12-28"
+  },
+  {
+   "id": "daily_20261229_phy_001",
+   "subject": "Physics",
+   "topic": "Units and Measurements",
+   "year": 2026,
+   "question": "A quantity X is calculated from X = A²B³/C. The maximum percentage errors in A, B and C are 1%, 2% and 3% respectively. The maximum percentage error in X is:",
+   "options": [
+    "11%",
+    "9%",
+    "6%",
+    "14%"
+   ],
+   "correctAnswer": "11%",
+   "hint": "For products and quotients, percentage errors add with weights equal to the powers.",
+   "explanation": "Step 1: Take logarithms: ln X = 2 ln A + 3 ln B − ln C. Step 2: Differentiate: ΔX/X = 2(ΔA/A) + 3(ΔB/B) − ΔC/C. Step 3: For maximum error, magnitudes add: 2(1%) + 3(2%) + 3% = 2% + 6% + 3% = 11%. Common mistake: Subtracting the 3% error of C or forgetting to multiply by the powers 2 and 3.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_002",
+   "subject": "Physics",
+   "topic": "Kinematics",
+   "year": 2026,
+   "question": "A stone is dropped from the top of a 100 m tower. At the same instant, another stone is projected vertically upward from the ground with speed 25 m/s. Taking g = 10 m/s², the height above the ground at which they meet is:",
+   "options": [
+    "40 m",
+    "20 m",
+    "60 m",
+    "80 m"
+   ],
+   "correctAnswer": "20 m",
+   "hint": "Both stones have the same acceleration, so their relative acceleration is zero.",
+   "explanation": "Step 1: Relative to the dropped stone, the upward stone approaches with constant relative speed 25 m/s, because both have acceleration g downward. Step 2: Initial separation is 100 m, so they meet after t = 100/25 = 4 s. Step 3: Height of the upward stone then is h = 25(4) − (1/2)(10)(4²) = 100 − 80 = 20 m. Common mistake: Setting the two heights equal but using different times, or assuming they meet at the midpoint 50 m.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_003",
+   "subject": "Physics",
+   "topic": "Kinematics",
+   "year": 2026,
+   "question": "A particle moves on a circular path of radius 20 m. At an instant its speed is 10 m/s and its speed is increasing at 3 m/s². The magnitude of its total acceleration at that instant is:",
+   "options": [
+    "3 m/s²",
+    "5 m/s²",
+    "8 m/s²",
+    "√34 m/s²"
+   ],
+   "correctAnswer": "√34 m/s²",
+   "hint": "Tangential and centripetal accelerations are perpendicular to each other.",
+   "explanation": "Step 1: Centripetal (normal) acceleration a_n = v²/r = 10²/20 = 5 m/s², directed toward the centre. Step 2: Tangential acceleration a_t = 3 m/s², directed along the tangent. Step 3: Since a_n ⊥ a_t, total acceleration = √(a_n² + a_t²) = √(25 + 9) = √34 m/s² ≈ 5.8 m/s². Common mistake: Adding 5 and 3 directly to get 8 m/s², ignoring that the components are perpendicular.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_004",
+   "subject": "Physics",
+   "topic": "Laws of Motion",
+   "year": 2026,
+   "question": "A 2 kg block rests on a 3 kg block, which lies on a smooth horizontal surface. The coefficient of static friction between the blocks is 0.4. A horizontal force F is applied to the upper block. Taking g = 10 m/s², the maximum value of F for which the blocks move together without slipping is:",
+   "options": [
+    "10 N",
+    "13.3 N",
+    "20 N",
+    "26.7 N"
+   ],
+   "correctAnswer": "13.3 N",
+   "hint": "Friction on the lower block is the only horizontal force accelerating it.",
+   "explanation": "Step 1: Maximum static friction between the blocks is f_max = μ m_top g = 0.4 × 2 × 10 = 8 N. Step 2: This friction alone accelerates the 3 kg lower block, so the maximum common acceleration is a = f_max/3 = 8/3 m/s². Step 3: For the combined 5 kg system, F_max = 5a = 5 × 8/3 = 40/3 ≈ 13.3 N. Common mistake: Taking a = μg = 4 m/s² for the system, which would be correct only if friction acted on the whole mass; here it must drag the heavier lower block.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_005",
+   "subject": "Physics",
+   "topic": "Laws of Motion",
+   "year": 2026,
+   "question": "A conical pendulum consists of a bob on a string of length 1 m making a constant angle of 37° with the vertical (sin 37° = 0.6, cos 37° = 0.8). Taking g = 10 m/s², its period of revolution is:",
+   "options": [
+    "0.40π s",
+    "0.80π s",
+    "1.13π s",
+    "0.57π s"
+   ],
+   "correctAnswer": "0.57π s",
+   "hint": "Only the vertical component of tension balances weight; the horizontal component provides centripetal force.",
+   "explanation": "Step 1: Resolving tension T: T cos 37° = mg and T sin 37° = mω²r, where r = L sin 37°. Step 2: Dividing gives tan 37° = ω²L sin 37°/g, so ω² = g/(L cos 37°). Step 3: Period = 2π√(L cos 37°/g) = 2π√(0.8/10) = 2π√0.08 ≈ 0.57π s. Common mistake: Using the full length L as in a simple pendulum, giving 2π√(L/g), instead of the effective length L cos 37°.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_006",
+   "subject": "Physics",
+   "topic": "Work, Energy and Power",
+   "year": 2026,
+   "question": "A car of mass 1000 kg accelerates at 2 m/s² on a level road against a constant resistive force of 500 N. The power developed by the engine when the speed of the car is 20 m/s is:",
+   "options": [
+    "50 kW",
+    "40 kW",
+    "20 kW",
+    "60 kW"
+   ],
+   "correctAnswer": "50 kW",
+   "hint": "Engine force must provide both the acceleration and overcome resistance; power is force × speed.",
+   "explanation": "Step 1: Net force needed for acceleration is ma = 1000 × 2 = 2000 N. Step 2: Engine force F = ma + resistance = 2000 + 500 = 2500 N. Step 3: Power P = Fv = 2500 × 20 = 50000 W = 50 kW. Common mistake: Using only ma × v = 40 kW and forgetting the power spent against resistance, or using kinetic energy divided by an assumed time.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_007",
+   "subject": "Physics",
+   "topic": "Rotational Motion",
+   "year": 2026,
+   "question": "A person on a rotating platform has total moment of inertia 10 kg·m² and angular speed 2 rad/s. By pulling masses inward, the moment of inertia becomes 5 kg·m². The work done by the person in this process is:",
+   "options": [
+    "0 J",
+    "10 J",
+    "20 J",
+    "40 J"
+   ],
+   "correctAnswer": "20 J",
+   "hint": "Angular momentum is conserved, but rotational kinetic energy is not; the person does work.",
+   "explanation": "Step 1: Angular momentum L = Iω = 10 × 2 = 20 kg·m²/s, conserved since no external torque acts. Step 2: Final angular speed ω' = L/I' = 20/5 = 4 rad/s. Step 3: Initial KE = (1/2)(10)(2²) = 20 J; final KE = (1/2)(5)(4²) = 40 J. Work done by the person = ΔKE = 20 J. Common mistake: Assuming kinetic energy is conserved along with angular momentum, which would wrongly give zero work.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_008",
+   "subject": "Physics",
+   "topic": "Rotational Motion",
+   "year": 2026,
+   "question": "A uniform solid disc of mass 3 kg has a light string wound around its rim. The free end is held fixed and the disc is released so that it falls while unwinding, like a yo-yo. Taking g = 10 m/s², the tension in the string is:",
+   "options": [
+    "5 N",
+    "15 N",
+    "30 N",
+    "10 N"
+   ],
+   "correctAnswer": "10 N",
+   "hint": "Combine translation of the centre of mass with rotation about it; the string point has zero acceleration.",
+   "explanation": "Step 1: For the centre of mass: mg − T = ma. Step 2: Torque about the centre: TR = Iα = (1/2 mR²)(a/R), so T = (1/2)ma. Step 3: Substituting, mg = ma + (1/2)ma = (3/2)ma, giving a = 2g/3 and T = (1/2)m(2g/3) = mg/3 = 3 × 10/3 = 10 N. Common mistake: Taking tension equal to weight (30 N) as if the disc were in equilibrium, or using I = mR² for a solid disc.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_009",
+   "subject": "Physics",
+   "topic": "Gravitation",
+   "year": 2026,
+   "question": "A satellite of mass 100 kg moves in a circular orbit of radius 2R around Earth, where R = 6.4 × 10⁶ m is Earth's radius and g = 10 m/s² at the surface. The minimum extra energy that must be supplied to make the satellite escape from Earth is:",
+   "options": [
+    "0.8 × 10⁹ J",
+    "3.2 × 10⁹ J",
+    "1.6 × 10⁹ J",
+    "6.4 × 10⁹ J"
+   ],
+   "correctAnswer": "1.6 × 10⁹ J",
+   "hint": "For a circular orbit, total energy is negative and equal in magnitude to the kinetic energy.",
+   "explanation": "Step 1: Orbital speed satisfies v² = GM/(2R) = gR/2, using GM = gR². Step 2: Kinetic energy K = (1/2)mv² = mgR/4 = 100 × 10 × 6.4×10⁶/4 = 1.6 × 10⁹ J. Step 3: Total energy in orbit is −K = −1.6 × 10⁹ J, so escape (total energy zero) needs an extra 1.6 × 10⁹ J. Common mistake: Supplying the full escape energy from the surface, mgR = 6.4 × 10⁹ J, ignoring that the satellite already has orbital kinetic energy.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_010",
+   "subject": "Physics",
+   "topic": "Properties of Solids and Liquids",
+   "year": 2026,
+   "question": "A steel rod is clamped firmly between rigid supports so that it cannot expand. Its temperature is raised by 50 °C. Given Young's modulus Y = 2 × 10¹¹ Pa and coefficient of linear expansion α = 12 × 10⁻⁶ /°C, the thermal stress developed in the rod is:",
+   "options": [
+    "1.2 × 10⁸ Pa",
+    "0.6 × 10⁸ Pa",
+    "2.4 × 10⁸ Pa",
+    "1.2 × 10⁷ Pa"
+   ],
+   "correctAnswer": "1.2 × 10⁸ Pa",
+   "hint": "The prevented thermal strain αΔT must be cancelled by an equal compressive elastic strain.",
+   "explanation": "Step 1: Free thermal strain would be αΔT = 12×10⁻⁶ × 50 = 6×10⁻⁴. Step 2: Since expansion is prevented, compressive strain of the same magnitude develops. Step 3: Stress = Y × strain = 2×10¹¹ × 6×10⁻⁴ = 1.2 × 10⁸ Pa. Common mistake: Multiplying Y by α alone without ΔT, or treating the stress as tensile instead of compressive.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_011",
+   "subject": "Physics",
+   "topic": "Thermodynamics",
+   "year": 2026,
+   "question": "A Carnot refrigerator removes heat from a cold reservoir at 250 K and rejects it to a hot reservoir at 300 K. If the work input per cycle is 100 J, the heat removed from the cold reservoir per cycle is:",
+   "options": [
+    "250 J",
+    "100 J",
+    "600 J",
+    "500 J"
+   ],
+   "correctAnswer": "500 J",
+   "hint": "For a refrigerator, COP = heat removed / work input = T_cold/(T_hot − T_cold).",
+   "explanation": "Step 1: COP of a Carnot refrigerator = T_c/(T_h − T_c) = 250/(300 − 250) = 5. Step 2: COP also equals Q_c/W, where Q_c is heat removed and W is work input. Step 3: Q_c = COP × W = 5 × 100 = 500 J. Common mistake: Using the engine efficiency formula 1 − T_c/T_h, or taking heat rejected (600 J) instead of heat removed.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_012",
+   "subject": "Physics",
+   "topic": "Thermodynamics",
+   "year": 2026,
+   "question": "A diatomic ideal gas (vibrational modes neglected) is heated at constant pressure and absorbs 700 J of heat. The increase in its internal energy is:",
+   "options": [
+    "200 J",
+    "350 J",
+    "500 J",
+    "700 J"
+   ],
+   "correctAnswer": "500 J",
+   "hint": "At constant pressure, heat splits between internal energy and expansion work in the ratio Cv : R.",
+   "explanation": "Step 1: For a diatomic gas, Cv = (5/2)R and Cp = (7/2)R. Step 2: Heat at constant pressure Q = nCpΔT, while ΔU = nCvΔT. Step 3: ΔU/Q = Cv/Cp = 5/7, so ΔU = 700 × 5/7 = 500 J (the remaining 200 J is expansion work). Common mistake: Assuming all 700 J becomes internal energy, which holds only at constant volume.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_013",
+   "subject": "Physics",
+   "topic": "Kinetic Theory of Gases",
+   "year": 2026,
+   "question": "A gas has density 1.2 kg/m³ and the rms speed of its molecules is 500 m/s. The pressure of the gas is:",
+   "options": [
+    "0.5 × 10⁵ Pa",
+    "1.0 × 10⁵ Pa",
+    "1.5 × 10⁵ Pa",
+    "3.0 × 10⁵ Pa"
+   ],
+   "correctAnswer": "1.0 × 10⁵ Pa",
+   "hint": "Kinetic theory gives p = (1/3)ρ⟨v²⟩, where ⟨v²⟩ is the mean square speed.",
+   "explanation": "Step 1: Pressure from molecular collisions is p = (1/3)ρ v_rms². Step 2: v_rms² = 500² = 2.5 × 10⁵ m²/s². Step 3: p = (1/3) × 1.2 × 2.5×10⁵ = 1.0 × 10⁵ Pa. Common mistake: Omitting the factor 1/3, which comes from motion being shared equally among three directions.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_014",
+   "subject": "Physics",
+   "topic": "Oscillations and Waves",
+   "year": 2026,
+   "question": "A spring of force constant k is cut into two pieces whose lengths are in the ratio 1 : 2. The period of oscillation of a given mass attached to the longer piece, compared with the period T with the original spring, is:",
+   "options": [
+    "√(2/3) T",
+    "(2/3) T",
+    "√(3/2) T",
+    "(3/2) T"
+   ],
+   "correctAnswer": "√(2/3) T",
+   "hint": "Force constant is inversely proportional to the length of the spring.",
+   "explanation": "Step 1: The longer piece has length (2/3)L, so its force constant k' = k × L/((2/3)L) = (3/2)k. Step 2: Period is proportional to 1/√k. Step 3: T'/T = √(k/k') = √(2/3), so T' = √(2/3) T. Common mistake: Taking k' = (2/3)k (direct proportion with length), which reverses the ratio.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_015",
+   "subject": "Physics",
+   "topic": "Oscillations and Waves",
+   "year": 2026,
+   "question": "A source of sound of frequency 450 Hz moves directly towards a stationary observer at 34 m/s. The speed of sound in air is 340 m/s. The frequency heard by the observer is:",
+   "options": [
+    "405 Hz",
+    "450 Hz",
+    "495 Hz",
+    "500 Hz"
+   ],
+   "correctAnswer": "500 Hz",
+   "hint": "A moving source compresses the wavelength ahead of it: f' = f·v/(v − v_s).",
+   "explanation": "Step 1: For a source moving towards a stationary observer, f' = f × v/(v − v_s). Step 2: Substituting, f' = 450 × 340/(340 − 34) = 450 × 340/306. Step 3: 340/306 = 10/9, so f' = 450 × 10/9 = 500 Hz. Common mistake: Using (v + v_s)/v as for a moving observer, or adding 34 Hz directly to the frequency.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_016",
+   "subject": "Physics",
+   "topic": "Electrostatics",
+   "year": 2026,
+   "question": "Two concentric conducting spherical shells have radii 10 cm and 20 cm. The inner shell carries charge +1 μC and the outer shell carries charge −1 μC. Taking 1/(4πε₀) = 9 × 10⁹ SI units, the electric potential at the centre is:",
+   "options": [
+    "0 V",
+    "45 kV",
+    "90 kV",
+    "−45 kV"
+   ],
+   "correctAnswer": "45 kV",
+   "hint": "Potential is a scalar; add the contribution kQ/r of each shell at the centre.",
+   "explanation": "Step 1: Potential at the centre due to the inner shell = k(+1 μC)/0.10 m = 9×10⁹ × 10⁻⁶/0.10 = 90 kV. Step 2: Potential due to the outer shell = k(−1 μC)/0.20 m = −45 kV. Step 3: Total potential = 90 − 45 = 45 kV. Common mistake: Saying the potential is zero because the total charge is zero; that gives zero potential only outside the outer shell, not at the centre.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_017",
+   "subject": "Physics",
+   "topic": "Electrostatics",
+   "year": 2026,
+   "question": "A parallel-plate capacitor is charged and then disconnected from the battery. A dielectric slab of dielectric constant K = 4 is then inserted so as to fill the space between the plates completely. The ratio of final stored energy to initial stored energy is:",
+   "options": [
+    "4",
+    "1",
+    "1/4",
+    "1/16"
+   ],
+   "correctAnswer": "1/4",
+   "hint": "After disconnection the charge stays constant while capacitance increases.",
+   "explanation": "Step 1: With the battery disconnected, charge Q on the plates remains fixed. Step 2: Inserting the dielectric makes capacitance C' = KC = 4C. Step 3: Stored energy U = Q²/(2C), so U'/U = C/C' = 1/4. Common mistake: Using U = (1/2)CV² with V assumed constant, which applies only when the battery stays connected.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_018",
+   "subject": "Physics",
+   "topic": "Current Electricity",
+   "year": 2026,
+   "question": "Two cells of emf 12 V (internal resistance 1 Ω) and 6 V (internal resistance 1 Ω) are connected in opposition in a single loop with a 4 Ω resistor, so the 12 V cell drives current backwards through the 6 V cell. The terminal potential difference across the 6 V cell is:",
+   "options": [
+    "7 V",
+    "5 V",
+    "6 V",
+    "12 V"
+   ],
+   "correctAnswer": "7 V",
+   "hint": "Find the loop current from the net emf first; a cell being charged has terminal voltage above its emf.",
+   "explanation": "Step 1: Net emf in the loop = 12 − 6 = 6 V, and total resistance = 1 + 1 + 4 = 6 Ω, so loop current I = 6/6 = 1 A, flowing backwards through the 6 V cell. Step 2: For a cell being charged, terminal voltage V = E + Ir. Step 3: V = 6 + 1 × 1 = 7 V. Common mistake: Using V = E − Ir = 5 V, which applies only when the cell is supplying current, not when it is being charged.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_019",
+   "subject": "Physics",
+   "topic": "Current Electricity",
+   "year": 2026,
+   "question": "In a Wheatstone bridge, the supply is connected across points A and C. The arms are AB = 2 Ω, BC = 4 Ω, AD = 3 Ω and DC = 6 Ω, and a 5 Ω resistor joins B and D. The equivalent resistance between A and C is:",
+   "options": [
+    "2.4 Ω",
+    "15 Ω",
+    "5.0 Ω",
+    "3.6 Ω"
+   ],
+   "correctAnswer": "3.6 Ω",
+   "hint": "Check whether the bridge is balanced; if so, no current flows through the diagonal resistor.",
+   "explanation": "Step 1: Balance condition: AB/BC = 2/4 = 1/2 and AD/DC = 3/6 = 1/2, so the bridge is balanced and B and D are at the same potential. Step 2: No current flows through the 5 Ω diagonal, so it can be removed. Step 3: Resistance between A and C = (2 + 4) Ω in parallel with (3 + 6) Ω = 6 Ω ∥ 9 Ω = (6 × 9)/(6 + 9) = 3.6 Ω. Common mistake: Including the 5 Ω resistor in a series-parallel reduction without first checking balance.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_020",
+   "subject": "Physics",
+   "topic": "Magnetic Effects of Current and Magnetism",
+   "year": 2026,
+   "question": "A circular loop of radius 0.10 m carries a current of 5 A clockwise (viewed from the front). A long straight wire tangent to the top of the loop carries the same current in the direction of the loop current at that point. The magnetic field at the centre of the loop is approximately:",
+   "options": [
+    "2.14 × 10⁻⁵ T, out of the page",
+    "3.14 × 10⁻⁵ T, into the page",
+    "4.14 × 10⁻⁵ T, into the page",
+    "6.28 × 10⁻⁵ T, into the page"
+   ],
+   "correctAnswer": "4.14 × 10⁻⁵ T, into the page",
+   "hint": "Add the field of the loop and the field of the straight wire; check directions with the right-hand rule.",
+   "explanation": "Step 1: Field of the loop at its centre: B_loop = μ₀I/(2R) = (4π×10⁻⁷ × 5)/(0.20) ≈ 3.14 × 10⁻⁵ T, into the page for clockwise current. Step 2: Field of the long wire at distance R: B_wire = μ₀I/(2πR) = 1.0 × 10⁻⁵ T, also into the page at the centre below the wire. Step 3: Total B ≈ 3.14×10⁻⁵ + 1.0×10⁻⁵ = 4.14 × 10⁻⁵ T into the page. Common mistake: Subtracting the two fields, or using μ₀I/(2πR) for the loop as well.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_021",
+   "subject": "Physics",
+   "topic": "Magnetic Effects of Current and Magnetism",
+   "year": 2026,
+   "question": "A rectangular coil of 100 turns, each of area 100 cm², carries a current of 2 A in a uniform magnetic field of 0.5 T. The normal to the coil makes an angle of 60° with the field. The torque on the coil is approximately:",
+   "options": [
+    "0.50 N·m",
+    "0.87 N·m",
+    "1.00 N·m",
+    "1.73 N·m"
+   ],
+   "correctAnswer": "0.87 N·m",
+   "hint": "Torque on a current loop is τ = NIAB sinθ, with θ between the normal and the field.",
+   "explanation": "Step 1: Area A = 100 cm² = 100 × 10⁻⁴ m² = 0.01 m². Step 2: τ = NIAB sin 60° = 100 × 2 × 0.01 × 0.5 × (√3/2). Step 3: τ = 0.5 × 0.866 ≈ 0.87 N·m. Common mistake: Using cos 60° instead of sin 60°, or forgetting to convert cm² to m².",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_022",
+   "subject": "Physics",
+   "topic": "Electromagnetic Induction and Alternating Currents",
+   "year": 2026,
+   "question": "An ideal transformer has 1000 turns in the primary and 100 turns in the secondary. The primary is connected to a 200 V AC supply and the secondary feeds a 20 Ω load resistor. The current drawn from the supply is:",
+   "options": [
+    "0.10 A",
+    "0.05 A",
+    "1.0 A",
+    "10 A"
+   ],
+   "correctAnswer": "0.10 A",
+   "hint": "For an ideal transformer, voltage ratio equals turns ratio and input power equals output power.",
+   "explanation": "Step 1: Secondary voltage V_s = V_p × N_s/N_p = 200 × 100/1000 = 20 V. Step 2: Secondary current I_s = V_s/R = 20/20 = 1 A, so output power = 20 × 1 = 20 W. Step 3: Input power equals output power: I_p = 20 W/200 V = 0.10 A. Common mistake: Taking primary current equal to secondary current (1 A), ignoring that current steps up when voltage steps down.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_023",
+   "subject": "Physics",
+   "topic": "Electromagnetic Induction and Alternating Currents",
+   "year": 2026,
+   "question": "A metal rod of length 0.5 m slides on frictionless conducting rails in a uniform magnetic field of 0.4 T perpendicular to the plane of the rails. The rod moves at constant speed 10 m/s and the total resistance of the circuit is 2 Ω. The external force needed to keep the rod moving at constant speed is:",
+   "options": [
+    "0.10 N",
+    "0.20 N",
+    "0.40 N",
+    "2.0 N"
+   ],
+   "correctAnswer": "0.20 N",
+   "hint": "Motional emf drives a current, and the magnetic force on that current opposes the motion.",
+   "explanation": "Step 1: Induced emf ε = BLv = 0.4 × 0.5 × 10 = 2 V. Step 2: Current I = ε/R = 2/2 = 1 A. Step 3: Magnetic braking force F = BIL = 0.4 × 1 × 0.5 = 0.20 N, so the external force must equal 0.20 N for constant speed. Common mistake: Stopping at the emf (2 V) and reporting it as a force, or forgetting the resistance when finding the current.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_024",
+   "subject": "Physics",
+   "topic": "Electromagnetic Waves",
+   "year": 2026,
+   "question": "A parallel-plate capacitor is being charged by a conduction current of 2 A in the connecting wires. The displacement current between the plates of the capacitor is:",
+   "options": [
+    "0 A",
+    "1 A",
+    "2 A",
+    "4 A"
+   ],
+   "correctAnswer": "2 A",
+   "hint": "Maxwell's correction: changing electric field between the plates acts as a current equal to the conduction current.",
+   "explanation": "Step 1: No charge crosses the gap, but the electric field between the plates grows as charge accumulates. Step 2: Displacement current I_d = ε₀ dΦ_E/dt equals the rate of change of charge on the plates, dQ/dt. Step 3: dQ/dt is exactly the conduction current in the wires, so I_d = 2 A. Common mistake: Saying the current between the plates is zero because no charges move there; that was the inconsistency Maxwell removed.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_025",
+   "subject": "Physics",
+   "topic": "Optics",
+   "year": 2026,
+   "question": "Light of wavelength 600 nm falls normally on a single slit of width 0.20 mm. A screen is placed 1.0 m from the slit. The width of the central maximum of the diffraction pattern is:",
+   "options": [
+    "1.5 mm",
+    "3.0 mm",
+    "6.0 mm",
+    "12 mm"
+   ],
+   "correctAnswer": "6.0 mm",
+   "hint": "First minima lie at y = ±λD/a; the central maximum extends between them.",
+   "explanation": "Step 1: First minimum condition: a sinθ = λ, so on the screen y = λD/a. Step 2: y = (600×10⁻⁹ × 1.0)/(0.20×10⁻³) = 3.0 × 10⁻³ m = 3.0 mm on each side of the centre. Step 3: Width of central maximum = 2y = 6.0 mm. Common mistake: Reporting y = 3.0 mm as the full width, forgetting the minimum on both sides.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_026",
+   "subject": "Physics",
+   "topic": "Optics",
+   "year": 2026,
+   "question": "A convex lens of focal length 10 cm and a concave lens of focal length 15 cm are placed in contact. An object is placed 20 cm in front of the combination. The image formed is:",
+   "options": [
+    "60 cm in front, virtual, erect and magnified 3 times",
+    "30 cm behind the lenses, real and inverted",
+    "20 cm in front, virtual and same size",
+    "60 cm behind, real and magnified 3 times"
+   ],
+   "correctAnswer": "60 cm in front, virtual, erect and magnified 3 times",
+   "hint": "Powers of lenses in contact add; then apply the lens formula to the equivalent lens.",
+   "explanation": "Step 1: Equivalent focal length: 1/f = 1/10 − 1/15 = 1/30, so f = +30 cm (weakly convex). Step 2: Lens formula with u = −20 cm: 1/v = 1/f + 1/u = 1/30 − 1/20 = −1/60, so v = −60 cm. Step 3: Negative v means a virtual image 60 cm in front, on the same side as the object; magnification m = v/u = (−60)/(−20) = +3, erect and magnified. Common mistake: Adding focal lengths directly, or assuming the stronger convex lens must form a real image regardless of object position.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_027",
+   "subject": "Physics",
+   "topic": "Dual Nature of Matter and Radiation",
+   "year": 2026,
+   "question": "Electrons accelerated through 20 kV strike a target and produce X-rays. Taking hc/e = 12400 eV·Å, the minimum wavelength of the X-rays produced is:",
+   "options": [
+    "0.31 Å",
+    "6.2 Å",
+    "1.24 Å",
+    "0.62 Å"
+   ],
+   "correctAnswer": "0.62 Å",
+   "hint": "The most energetic photon takes the full kinetic energy of one electron: eV = hc/λ_min.",
+   "explanation": "Step 1: Maximum photon energy equals electron kinetic energy eV = 20 keV = 20000 eV. Step 2: λ_min = hc/(eV) = 12400 eV·Å/20000 eV. Step 3: λ_min = 0.62 Å. Common mistake: Using V = 20 instead of 20000 V, which inflates the wavelength by a factor of 1000.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_028",
+   "subject": "Physics",
+   "topic": "Atoms and Nuclei",
+   "year": 2026,
+   "question": "A nucleus of mass number 238 at rest undergoes alpha decay to a daughter nucleus of mass number 234. The alpha particle (mass number 4) is emitted with kinetic energy 5.85 MeV. The kinetic energy of the recoiling daughter nucleus is:",
+   "options": [
+    "0.05 MeV",
+    "0.10 MeV",
+    "0.20 MeV",
+    "5.85 MeV"
+   ],
+   "correctAnswer": "0.10 MeV",
+   "hint": "Momentum conservation: equal and opposite momenta, so kinetic energies are in inverse ratio of masses.",
+   "explanation": "Step 1: Parent at rest, so daughter and alpha momenta are equal in magnitude: p_d = p_α. Step 2: Kinetic energy K = p²/(2m), so K_d/K_α = m_α/m_d = 4/234. Step 3: K_d = 5.85 × 4/234 = 0.10 MeV. Common mistake: Giving the daughter the same kinetic energy as the alpha particle, or using mass ratio 234/4 the wrong way round.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_029",
+   "subject": "Physics",
+   "topic": "Electronic Devices",
+   "year": 2026,
+   "question": "In a common-emitter transistor amplifier, the current gain β = 100, the collector load resistance is 2 kΩ and the input resistance at the base is 1 kΩ. The voltage gain of the amplifier is:",
+   "options": [
+    "50, output in phase with input",
+    "100, output 180° out of phase with input",
+    "200, output 180° out of phase with input",
+    "200, output in phase with input"
+   ],
+   "correctAnswer": "200, output 180° out of phase with input",
+   "hint": "Voltage gain = β × (collector load / input resistance), with phase reversal in common-emitter mode.",
+   "explanation": "Step 1: Collector current change ΔI_c = β ΔI_b, and input voltage ΔV_in = ΔI_b × R_in. Step 2: Output voltage change ΔV_out = −ΔI_c × R_c (negative sign shows phase reversal). Step 3: Gain A_v = ΔV_out/ΔV_in = −βR_c/R_in = −100 × 2000/1000 = −200, i.e. magnitude 200 with 180° phase shift. Common mistake: Reporting gain as β = 100, confusing current gain with voltage gain, or missing the phase reversal.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_phy_030",
+   "subject": "Physics",
+   "topic": "Experimental Skills",
+   "year": 2026,
+   "question": "In an experiment with a convex lens, a graph of 1/v against 1/u is plotted (u and v in cm, sign convention applied). The graph is a straight line whose intercept on the 1/v axis is 0.05 cm⁻¹. The focal length of the lens is:",
+   "options": [
+    "5 cm",
+    "10 cm",
+    "20 cm",
+    "50 cm"
+   ],
+   "correctAnswer": "20 cm",
+   "hint": "Lens formula 1/v − 1/u = 1/f gives a straight line with intercept 1/f.",
+   "explanation": "Step 1: Rearranged lens formula: 1/v = 1/u + 1/f, so a graph of 1/v versus 1/u has slope 1. Step 2: The intercept on the 1/v axis (at 1/u = 0) equals 1/f = 0.05 cm⁻¹. Step 3: f = 1/0.05 = 20 cm. Common mistake: Taking the intercept itself as the focal length, or using the slope of the graph instead of the intercept.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_001",
+   "subject": "Chemistry",
+   "topic": "Some Basic Concepts in Chemistry",
+   "year": 2026,
+   "question": "0.90 g of an organic compound containing C, H and O only gives 1.32 g CO2 and 0.54 g H2O on complete combustion. Its molar mass is 90 g mol-1. Its molecular formula is (C = 12, H = 1, O = 16):",
+   "options": [
+    "C3H6O3",
+    "C3H8O2",
+    "C4H6O2",
+    "C2H6O2"
+   ],
+   "correctAnswer": "C3H6O3",
+   "hint": "Find the mass of each element in the sample first; oxygen is obtained by difference.",
+   "explanation": "Step 1: Carbon in 1.32 g CO2 = 1.32 x 12/44 = 0.36 g, so moles of C = 0.36/12 = 0.030 mol. Step 2: Hydrogen in 0.54 g H2O = 0.54 x 2/18 = 0.06 g, so moles of H = 0.060 mol. Step 3: Oxygen mass = 0.90 - 0.36 - 0.06 = 0.48 g, so moles of O = 0.48/16 = 0.030 mol. Step 4: C : H : O = 0.030 : 0.060 : 0.030 = 1 : 2 : 1, giving empirical formula CH2O of mass 30. Step 5: Molar mass 90 is three times 30, so the molecular formula is C3H6O3. Common mistake: taking all the oxygen in CO2 and H2O as coming from the compound; combustion oxygen also contributes, so compound oxygen must be found by difference.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_002",
+   "subject": "Chemistry",
+   "topic": "Atomic Structure",
+   "year": 2026,
+   "question": "For an electron in a hydrogen-like atom with principal quantum number n = 4, how many orbitals have m_l = -1 and m_s = +1/2?",
+   "options": [
+    "2",
+    "3",
+    "6",
+    "1"
+   ],
+   "correctAnswer": "3",
+   "hint": "For n = 4, list the allowed l values and check which of them allow m_l = -1.",
+   "explanation": "Step 1: For n = 4, l can be 0, 1, 2 and 3, corresponding to 4s, 4p, 4d and 4f subshells. Step 2: m_l ranges from -l to +l, so m_l = -1 is allowed only for l = 1, 2 and 3, not for l = 0. Step 3: Each such subshell contributes exactly one orbital with m_l = -1, giving 3 orbitals. Step 4: Fixing m_s = +1/2 selects one electron state in each orbital but does not change the number of orbitals. Common mistake: answering 6 by counting both spin states in each orbital; the question asks for orbitals with one specified spin, so the answer is 3.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_003",
+   "subject": "Chemistry",
+   "topic": "Atomic Structure",
+   "year": 2026,
+   "question": "An electron is accelerated from rest through a potential difference of 150 V. Its de Broglie wavelength is closest to (for an electron, lambda in angstrom = 12.27 / sqrt(V), where V is in volts):",
+   "options": [
+    "12.27 angstrom",
+    "0.50 angstrom",
+    "1.00 angstrom",
+    "1.50 angstrom"
+   ],
+   "correctAnswer": "1.00 angstrom",
+   "hint": "Use the given relation directly with V = 150.",
+   "explanation": "Step 1: The kinetic energy gained by the electron is eV, and its de Broglie wavelength is h / sqrt(2 m e V). Step 2: For an electron this reduces to lambda (angstrom) = 12.27 / sqrt(V). Step 3: With V = 150, sqrt(150) is about 12.25, so lambda = 12.27 / 12.25, which is about 1.00 angstrom. Common mistake: using lambda proportional to 1/V instead of 1/sqrt(V), which gives a far too small value.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_004",
+   "subject": "Chemistry",
+   "topic": "Classification of Elements and Periodicity in Properties",
+   "year": 2026,
+   "question": "Aluminium (Z = 13) has metallic radius about 143 pm, while gallium (Z = 31), just below it in group 13, has metallic radius about 135 pm. The best explanation is:",
+   "options": [
+    "Gallium is a non-metal, so metallic radius does not apply",
+    "Aluminium has a completely filled d subshell that repels outer electrons",
+    "Gallium has fewer electron shells than aluminium",
+    "The filled 3d subshell in gallium shields poorly, so its effective nuclear charge is higher and its size contracts"
+   ],
+   "correctAnswer": "The filled 3d subshell in gallium shields poorly, so its effective nuclear charge is higher and its size contracts",
+   "hint": "Think about what is inserted between aluminium and gallium in the periodic table: the first transition series.",
+   "explanation": "Step 1: Going from Al to Ga adds a whole shell, which normally increases size. Step 2: However, Ga comes after the 3d transition series, and d electrons shield the nuclear charge poorly. Step 3: The outer 4s/4p electrons of Ga therefore feel a larger effective nuclear charge than expected, pulling them in; this is the d-block (transition) contraction. Step 4: The contraction outweighs the extra shell, so Ga (135 pm) is slightly smaller than Al (143 pm). Common mistake: assuming atomic size must always increase down a group; poor d and f shielding breaks that simple rule.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_005",
+   "subject": "Chemistry",
+   "topic": "Chemical Bonding and Molecular Structure",
+   "year": 2026,
+   "question": "Which statement about B2, C2, N2 and O2 from molecular orbital theory is correct?",
+   "options": [
+    "B2 and O2 are both paramagnetic, with bond orders 1 and 2 respectively",
+    "N2 and O2 are both diamagnetic with bond order 3",
+    "C2 has bond order 1 and two unpaired electrons",
+    "B2 is diamagnetic and C2 is paramagnetic"
+   ],
+   "correctAnswer": "B2 and O2 are both paramagnetic, with bond orders 1 and 2 respectively",
+   "hint": "Fill the molecular orbitals for each molecule; for B2, C2 and N2 the pi(2p) orbitals lie below sigma(2p).",
+   "explanation": "Step 1: B2 has 10 electrons; after the 2s orbitals, the last two electrons enter the two degenerate pi(2p) orbitals singly, so B2 has 2 unpaired electrons, is paramagnetic, and has bond order (6 - 4)/2 = 1. Step 2: C2 has 12 electrons; the pi(2p) pair of orbitals is completely filled, so C2 is diamagnetic with bond order 2. Step 3: N2 has bond order 3 and is diamagnetic. Step 4: O2 has two unpaired electrons in the degenerate pi*(2p) orbitals, is paramagnetic, and has bond order 2. Common mistake: placing sigma(2p) below pi(2p) for B2, which wrongly makes B2 diamagnetic.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_006",
+   "subject": "Chemistry",
+   "topic": "Chemical Bonding and Molecular Structure",
+   "year": 2026,
+   "question": "The correct order of bond angles in Cl2O, H2O and OF2 is:",
+   "options": [
+    "H2O > OF2 > Cl2O",
+    "Cl2O > H2O > OF2",
+    "Cl2O > OF2 > H2O",
+    "OF2 > H2O > Cl2O"
+   ],
+   "correctAnswer": "Cl2O > H2O > OF2",
+   "hint": "All three are bent with two lone pairs on oxygen; compare how the attached atoms affect the bonding pairs.",
+   "explanation": "Step 1: In each molecule oxygen is sp3-like with two bond pairs and two lone pairs, so the shape is bent. Step 2: In OF2, highly electronegative fluorine pulls the bonding pairs away from oxygen, reducing bond pair-bond pair repulsion near oxygen, so the angle is smallest, about 103 degrees. Step 3: In H2O the angle is about 104.5 degrees. Step 4: In Cl2O, the large chlorine atoms repel each other strongly, opening the angle to about 111 degrees despite the lone pairs. Hence Cl2O > H2O > OF2. Common mistake: predicting the smallest angle for Cl2O from electronegativity alone and ignoring the steric repulsion of the bulky chlorine atoms.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_007",
+   "subject": "Chemistry",
+   "topic": "Chemical Thermodynamics",
+   "year": 2026,
+   "question": "2 mol of an ideal gas expands reversibly and isothermally at 300 K from 10 L to 20 L. The entropy change of the gas and the heat absorbed are respectively (R = 8.314 J K-1 mol-1, ln 2 = 0.693):",
+   "options": [
+    "DeltaS = 11.53 J K-1, q = 0",
+    "DeltaS = 5.76 J K-1, q = 1729 J",
+    "DeltaS = 11.53 J K-1, q = 3458 J",
+    "DeltaS = 0, q = 3458 J"
+   ],
+   "correctAnswer": "DeltaS = 11.53 J K-1, q = 3458 J",
+   "hint": "For a reversible isothermal change of an ideal gas, DeltaS = nR ln(V2/V1) and DeltaU = 0.",
+   "explanation": "Step 1: DeltaS = nR ln(V2/V1) = 2 x 8.314 x ln(20/10) = 2 x 8.314 x 0.693 = 11.53 J K-1. Step 2: The temperature is constant and the gas is ideal, so DeltaU = 0. Step 3: For a reversible process q_rev = T DeltaS = 300 x 11.53 = 3458 J, and this heat is converted entirely into work of expansion. Common mistake: saying DeltaS = 0 because the process is isothermal; entropy depends on volume as well, and expansion increases the number of accessible positions.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_008",
+   "subject": "Chemistry",
+   "topic": "Chemical Thermodynamics",
+   "year": 2026,
+   "question": "1 mol of a monoatomic ideal gas at 300 K expands reversibly and adiabatically until its volume doubles. The final temperature and DeltaU are closest to (R = 8.314 J K-1 mol-1):",
+   "options": [
+    "T2 = 238 K, DeltaU = -773 J",
+    "T2 = 300 K, DeltaU = 0",
+    "T2 = 150 K, DeltaU = -1870 J",
+    "T2 = 189 K, DeltaU = -1384 J"
+   ],
+   "correctAnswer": "T2 = 189 K, DeltaU = -1384 J",
+   "hint": "For a reversible adiabatic change, T V^(gamma-1) is constant; for a monoatomic gas gamma = 5/3.",
+   "explanation": "Step 1: For a monoatomic ideal gas, Cv = 3R/2 and gamma = 5/3, so gamma - 1 = 2/3. Step 2: T2 = T1 (V1/V2)^(gamma-1) = 300 x (1/2)^(2/3) = 300 x 0.630 = 189 K. Step 3: DeltaU = n Cv (T2 - T1) = 1 x (3/2 x 8.314) x (189 - 300) = 12.47 x (-111) = -1384 J. Step 4: The negative sign shows the gas does work at the expense of its internal energy, since q = 0. Common mistake: using T2 = T1 V1/V2, which is Boyle's law for an isothermal change, not an adiabatic one.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_009",
+   "subject": "Chemistry",
+   "topic": "Solutions",
+   "year": 2026,
+   "question": "Which statement about the ethanol-water system is correct?",
+   "options": [
+    "It shows positive deviation from Raoult's law and forms a minimum-boiling azeotrope containing about 95% ethanol, so pure ethanol cannot be obtained by simple fractional distillation",
+    "It is an ideal solution at all compositions",
+    "Its vapour pressure is lower than predicted by Raoult's law because hydrogen bonds become stronger on mixing",
+    "It shows negative deviation from Raoult's law and forms a maximum-boiling azeotrope"
+   ],
+   "correctAnswer": "It shows positive deviation from Raoult's law and forms a minimum-boiling azeotrope containing about 95% ethanol, so pure ethanol cannot be obtained by simple fractional distillation",
+   "hint": "Mixing ethanol with water breaks some hydrogen bonds of both liquids; decide whether the escaping tendency rises or falls.",
+   "explanation": "Step 1: Pure ethanol and pure water are both hydrogen bonded. On mixing, some of these hydrogen bonds are broken and the new interactions do not fully compensate, so molecules escape more easily. Step 2: The vapour pressure is therefore higher than Raoult's law predicts: positive deviation. Step 3: Positive deviation gives a minimum-boiling azeotrope, about 95% ethanol boiling near 78.2 degrees C. Step 4: At the azeotropic composition liquid and vapour have the same composition, so fractional distillation cannot give pure ethanol. Common mistake: confusing this with maximum-boiling azeotropes such as HCl-water or HNO3-water, which show negative deviation.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_010",
+   "subject": "Chemistry",
+   "topic": "Solutions",
+   "year": 2026,
+   "question": "A concentrated sulphuric acid sample is 98% H2SO4 by mass and has density 1.84 g mL-1. Its molarity and molality are respectively (H2SO4 = 98 g mol-1):",
+   "options": [
+    "9.2 M and 50 mol kg-1",
+    "18.4 M and 500 mol kg-1",
+    "18.4 M and 50 mol kg-1",
+    "1.84 M and 500 mol kg-1"
+   ],
+   "correctAnswer": "18.4 M and 500 mol kg-1",
+   "hint": "Take 1 L of solution for molarity, and 100 g of solution for molality.",
+   "explanation": "Step 1: 1 L of solution has mass 1840 g, of which 98% is acid, i.e. 1803.2 g H2SO4. Step 2: Moles of acid = 1803.2/98 = 18.4 mol, so molarity = 18.4 M. Step 3: The same litre contains only 1840 - 1803.2 = 36.8 g = 0.0368 kg of water. Step 4: Molality = 18.4 mol / 0.0368 kg = 500 mol kg-1. Common mistake: expecting molarity and molality to be numerically similar; that holds only for dilute aqueous solutions, whereas here there is very little solvent.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_011",
+   "subject": "Chemistry",
+   "topic": "Equilibrium",
+   "year": 2026,
+   "question": "Ksp of CaF2 is 3.9 x 10^-11 at 298 K. Its molar solubility in 0.10 M NaF solution is closest to:",
+   "options": [
+    "3.9 x 10^-10 mol L-1",
+    "6.2 x 10^-6 mol L-1",
+    "3.9 x 10^-9 mol L-1",
+    "2.1 x 10^-4 mol L-1"
+   ],
+   "correctAnswer": "3.9 x 10^-9 mol L-1",
+   "hint": "Fluoride from NaF is a common ion; write Ksp = [Ca2+][F-]^2 with [F-] fixed near 0.10 M.",
+   "explanation": "Step 1: CaF2(s) is in equilibrium with Ca2+ + 2F-, so Ksp = [Ca2+][F-]^2. Step 2: In 0.10 M NaF, [F-] is essentially 0.10 M because the extra fluoride from dissolving CaF2 is negligible. Step 3: If s is the molar solubility, [Ca2+] = s, so 3.9 x 10^-11 = s x (0.10)^2 = 0.010 s. Step 4: s = 3.9 x 10^-9 mol L-1, far below the solubility in pure water because of the common ion effect. Common mistake: forgetting to square the fluoride concentration, or using the pure-water formula s = (Ksp/4)^(1/3) in presence of a common ion.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_012",
+   "subject": "Chemistry",
+   "topic": "Equilibrium",
+   "year": 2026,
+   "question": "Solid NH4HS decomposes as NH4HS(s) <=> NH3(g) + H2S(g). Starting with solid only in an evacuated vessel, the total pressure at equilibrium is 0.66 atm. Kp for the reaction is:",
+   "options": [
+    "0.66 atm^2",
+    "0.44 atm^2",
+    "0.22 atm^2",
+    "0.11 atm^2"
+   ],
+   "correctAnswer": "0.11 atm^2",
+   "hint": "The two gases are produced in equal amounts, so each partial pressure is half the total pressure.",
+   "explanation": "Step 1: NH3 and H2S are formed in a 1:1 ratio and there was no gas initially, so at equilibrium p(NH3) = p(H2S). Step 2: Total pressure = 0.66 atm, so each partial pressure = 0.33 atm. Step 3: The solid does not appear in the equilibrium expression, so Kp = p(NH3) x p(H2S) = 0.33 x 0.33 = 0.11 atm^2. Common mistake: using the total pressure for each gas, giving 0.44 atm^2, or including the solid in the expression.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_013",
+   "subject": "Chemistry",
+   "topic": "Redox Reactions and Electrochemistry",
+   "year": 2026,
+   "question": "For a galvanic cell with n = 2, E°cell = 1.10 V at 298 K and dE°/dT = -4.0 x 10^-4 V K-1. DeltaS° and DeltaH° for the cell reaction are closest to (F = 96500 C mol-1):",
+   "options": [
+    "DeltaS° = -77 J K-1 mol-1, DeltaH° = -235 kJ mol-1",
+    "DeltaS° = -39 J K-1 mol-1, DeltaH° = -224 kJ mol-1",
+    "DeltaS° = 0, DeltaH° = -212 kJ mol-1",
+    "DeltaS° = +77 J K-1 mol-1, DeltaH° = -189 kJ mol-1"
+   ],
+   "correctAnswer": "DeltaS° = -77 J K-1 mol-1, DeltaH° = -235 kJ mol-1",
+   "hint": "Use DeltaG° = -nFE° and DeltaS° = nF (dE°/dT).",
+   "explanation": "Step 1: DeltaG° = -nFE° = -2 x 96500 x 1.10 = -212300 J mol-1 = -212.3 kJ mol-1. Step 2: DeltaS° = nF (dE°/dT) = 2 x 96500 x (-4.0 x 10^-4) = -77.2 J K-1 mol-1. Step 3: DeltaH° = DeltaG° + T DeltaS° = -212.3 + 298 x (-0.0772) = -212.3 - 23.0 = -235.3 kJ mol-1. Common mistake: setting DeltaH° equal to DeltaG°; they differ by T DeltaS°, which is why the emf changes with temperature.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_014",
+   "subject": "Chemistry",
+   "topic": "Redox Reactions and Electrochemistry",
+   "year": 2026,
+   "question": "A hydrogen electrode Pt | H2 (1 atm) | solution at 298 K has electrode potential -0.413 V (reduction potential). The pH of the solution is closest to (2.303 RT/F = 0.0591 V):",
+   "options": [
+    "3.5",
+    "7.0",
+    "10.5",
+    "0.7"
+   ],
+   "correctAnswer": "7.0",
+   "hint": "For 2H+ + 2e- -> H2, E = 0 - 0.0591 pH at 1 atm H2.",
+   "explanation": "Step 1: The reduction is 2H+ + 2e- -> H2 with E° = 0. Step 2: By the Nernst equation at p(H2) = 1 atm, E = -(0.0591/2) log(1/[H+]^2) = 0.0591 log[H+] = -0.0591 pH. Step 3: -0.413 = -0.0591 x pH gives pH = 0.413/0.0591 = 7.0. Common mistake: dividing by 2 again; the factor 2 from two electrons cancels the square on [H+], leaving 0.0591 V per pH unit.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_015",
+   "subject": "Chemistry",
+   "topic": "Chemical Kinetics",
+   "year": 2026,
+   "question": "A reaction A -> products is second order in A with k = 0.050 L mol-1 min-1. If [A]0 = 0.20 mol L-1, the time needed for [A] to fall to 0.050 mol L-1 is:",
+   "options": [
+    "60 min",
+    "150 min",
+    "300 min",
+    "600 min"
+   ],
+   "correctAnswer": "300 min",
+   "hint": "Use the integrated second-order law: 1/[A] - 1/[A]0 = kt.",
+   "explanation": "Step 1: For a second-order reaction, 1/[A]t - 1/[A]0 = kt. Step 2: 1/0.050 - 1/0.20 = 20 - 5 = 15 L mol-1. Step 3: t = 15 / k = 15 / 0.050 = 300 min. Step 4: Note the half-life here is 1/(k[A]0) = 100 min, and each successive halving takes twice as long as the previous one, unlike first order. Common mistake: using the first-order logarithmic formula, which gives a much smaller time.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_016",
+   "subject": "Chemistry",
+   "topic": "Chemical Kinetics",
+   "year": 2026,
+   "question": "A catalyst lowers the activation energy of a reaction by 10 kJ mol-1 without changing the pre-exponential factor. At 300 K, the rate constant increases by a factor closest to (R = 8.314 J K-1 mol-1):",
+   "options": [
+    "550",
+    "1.5",
+    "10",
+    "55"
+   ],
+   "correctAnswer": "55",
+   "hint": "Take the ratio of the two Arrhenius expressions; only the exponential term changes.",
+   "explanation": "Step 1: k = A exp(-Ea/RT), so k2/k1 = exp[(Ea1 - Ea2)/RT] when A is unchanged. Step 2: Ea1 - Ea2 = 10000 J mol-1 and RT = 8.314 x 300 = 2494 J mol-1. Step 3: The exponent is 10000/2494 = 4.01, and exp(4.01) is about 55. Step 4: So even a modest 10 kJ mol-1 lowering speeds the reaction roughly 55-fold at room temperature. Common mistake: treating the increase as linear in the energy change, or using log base 10 without the 2.303 factor.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_017",
+   "subject": "Chemistry",
+   "topic": "p-Block Elements",
+   "year": 2026,
+   "question": "Which statement about diborane, B2H6, is correct?",
+   "options": [
+    "It has four terminal B-H bonds and two bridging B-H-B three-centre two-electron (banana) bonds",
+    "Each boron is sp2 hybridised and the molecule is planar",
+    "It has 14 valence electrons and each boron completes its octet with normal covalent bonds",
+    "All six B-H bonds are identical two-centre two-electron bonds"
+   ],
+   "correctAnswer": "It has four terminal B-H bonds and two bridging B-H-B three-centre two-electron (banana) bonds",
+   "hint": "Count the valence electrons: two boron atoms and six hydrogen atoms give only 12.",
+   "explanation": "Step 1: B2H6 has 2 x 3 + 6 x 1 = 12 valence electrons, too few for seven normal 2c-2e bonds. Step 2: Four hydrogen atoms are terminal, forming ordinary 2c-2e B-H bonds. Step 3: The remaining two hydrogen atoms bridge the two boron atoms; each B-H-B bridge is a three-centre two-electron bond. Step 4: Each boron is approximately sp3 hybridised and tetrahedral, and the four terminal H atoms and two B atoms lie in one plane while the bridging H atoms lie in a perpendicular plane. Common mistake: drawing B2H6 like ethane with a B-B single bond and six equivalent B-H bonds; that structure needs 14 electrons.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_018",
+   "subject": "Chemistry",
+   "topic": "p-Block Elements",
+   "year": 2026,
+   "question": "Boric acid, B(OH)3, behaves as a weak monobasic acid in water mainly because it:",
+   "options": [
+    "donates one of its own protons easily",
+    "accepts a hydroxide ion from water, forming [B(OH)4]- and releasing H+",
+    "donates all three protons one after another",
+    "acts as a strong oxidising agent"
+   ],
+   "correctAnswer": "accepts a hydroxide ion from water, forming [B(OH)4]- and releasing H+",
+   "hint": "Boron in B(OH)3 has an incomplete octet and an empty p orbital; think Lewis acid, not proton donor.",
+   "explanation": "Step 1: In B(OH)3 boron has only six electrons around it and an empty p orbital, so it is electron deficient. Step 2: It accepts OH- from a water molecule: B(OH)3 + H2O <=> [B(OH)4]- + H+. Step 3: The H+ released makes the solution acidic, but the proton comes from water, not from boric acid itself. Step 4: Only one OH- is accepted, so boric acid is monobasic despite having three OH groups. Common mistake: calling it tribasic because the formula shows three -OH groups.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_019",
+   "subject": "Chemistry",
+   "topic": "d- and f-Block Elements",
+   "year": 2026,
+   "question": "KMnO4 (molar mass 158 g mol-1) is used as an oxidising agent in acidic, neutral (or weakly alkaline) and strongly alkaline media. The manganese product and equivalent mass in each medium are respectively:",
+   "options": [
+    "MnO2, 31.6; Mn2+, 52.7; MnO4^2-, 158 g per equivalent",
+    "Mn2+, 31.6; MnO4^2-, 52.7; MnO2, 158 g per equivalent",
+    "Mn2+, 31.6; MnO2, 52.7; MnO4^2-, 158 g per equivalent",
+    "Mn2+, 158; MnO2, 79; MnO4^2-, 31.6 g per equivalent"
+   ],
+   "correctAnswer": "Mn2+, 31.6; MnO2, 52.7; MnO4^2-, 158 g per equivalent",
+   "hint": "Count electrons gained by Mn(VII) in each medium: to Mn(II), to Mn(IV) and to Mn(VI).",
+   "explanation": "Step 1: In acidic medium MnO4- is reduced to Mn2+, a gain of 5 electrons, so equivalent mass = 158/5 = 31.6 g per equivalent. Step 2: In neutral or weakly alkaline medium the product is MnO2, Mn(IV), a gain of 3 electrons, so equivalent mass = 158/3 = 52.7 g per equivalent. Step 3: In strongly alkaline medium MnO4- is reduced only to green manganate, MnO4^2-, Mn(VI), a gain of 1 electron, so equivalent mass = 158/1 = 158 g per equivalent. Common mistake: using 31.6 g per equivalent in every medium; the equivalent mass of an oxidising agent depends on the medium because the electron change differs.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_020",
+   "subject": "Chemistry",
+   "topic": "Co-ordination Compounds",
+   "year": 2026,
+   "question": "Two complexes A = [Co(NH3)5Br]SO4 and B = [Co(NH3)5SO4]Br are ionisation isomers. Which pair of observations is correct?",
+   "options": [
+    "A gives a pale yellow precipitate with AgNO3 solution; B gives a white precipitate with BaCl2 solution",
+    "Both give a white precipitate with BaCl2 solution",
+    "Neither gives any precipitate with BaCl2 or AgNO3 solution",
+    "A gives a white precipitate with BaCl2 solution; B gives a pale yellow precipitate with AgNO3 solution"
+   ],
+   "correctAnswer": "A gives a white precipitate with BaCl2 solution; B gives a pale yellow precipitate with AgNO3 solution",
+   "hint": "Only the ion outside the coordination sphere is free to precipitate; the coordinated ligand does not.",
+   "explanation": "Step 1: In A, sulphate is outside the sphere as free SO4^2-, so BaCl2 gives white BaSO4; the bromide is coordinated and does not precipitate with AgNO3. Step 2: In B, bromide is outside the sphere as free Br-, so AgNO3 gives pale yellow AgBr; the sulphate is coordinated and does not precipitate with BaCl2. Step 3: This exchange of a ligand with a counter ion is exactly ionisation isomerism, and the two isomers are distinguished by these tests. Common mistake: assuming both isomers contain free Br- and free SO4^2-; a coordinated ligand is not available for precipitation.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_021",
+   "subject": "Chemistry",
+   "topic": "Co-ordination Compounds",
+   "year": 2026,
+   "question": "[Ti(H2O)6]3+ (a d1 complex) absorbs light of wavelength about 500 nm for the t2g -> eg transition. The crystal field splitting energy Delta_o is closest to (h = 6.626 x 10^-34 J s, c = 3.0 x 10^8 m s-1, N_A = 6.022 x 10^23 mol-1):",
+   "options": [
+    "239 kJ mol-1",
+    "478 kJ mol-1",
+    "24 kJ mol-1",
+    "120 kJ mol-1"
+   ],
+   "correctAnswer": "239 kJ mol-1",
+   "hint": "The absorbed photon energy per mole is N_A h c / lambda.",
+   "explanation": "Step 1: Ti3+ is d1, so the single electron is promoted from t2g to eg and the photon energy equals Delta_o. Step 2: Energy per photon = hc/lambda = (6.626 x 10^-34 x 3.0 x 10^8) / (500 x 10^-9) = 3.98 x 10^-19 J. Step 3: Per mole, multiply by Avogadro's number: 3.98 x 10^-19 x 6.022 x 10^23 = 2.39 x 10^5 J mol-1 = 239 kJ mol-1. Common mistake: forgetting to convert nm to m, or reporting the per-photon energy as the molar splitting energy.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_022",
+   "subject": "Chemistry",
+   "topic": "Purification and Characterisation of Organic Compounds",
+   "year": 2026,
+   "question": "In a Kjeldahl estimation, 0.50 g of an organic compound was digested and the ammonia evolved was absorbed in 25.0 mL of 0.100 M H2SO4. The excess acid required 30.0 mL of 0.100 M NaOH for neutralisation. The percentage of nitrogen in the compound is (N = 14):",
+   "options": [
+    "2.8%",
+    "5.6%",
+    "11.2%",
+    "16.8%"
+   ],
+   "correctAnswer": "5.6%",
+   "hint": "Work in milliequivalents: acid taken minus acid left over equals ammonia absorbed.",
+   "explanation": "Step 1: Acid taken = 25.0 mL x 0.100 M H2SO4; H2SO4 is dibasic, so this is 25.0 x 0.200 = 5.0 milliequivalents. Step 2: Excess acid = NaOH used = 30.0 mL x 0.100 M = 3.0 milliequivalents. Step 3: Acid neutralised by NH3 = 5.0 - 3.0 = 2.0 milliequivalents, so NH3 = 2.0 mmol and nitrogen = 2.0 mmol. Step 4: Mass of N = 2.0 x 14 = 28 mg = 0.028 g in 0.50 g sample, i.e. 5.6%. Common mistake: treating H2SO4 as monobasic, which halves the acid taken and gives a wrong percentage.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_023",
+   "subject": "Chemistry",
+   "topic": "Some Basic Principles of Organic Chemistry",
+   "year": 2026,
+   "question": "The correct order of acidic strength of p-nitrobenzoic acid, p-chlorobenzoic acid, benzoic acid and p-methoxybenzoic acid is:",
+   "options": [
+    "p-chlorobenzoic acid > p-nitrobenzoic acid > p-methoxybenzoic acid > benzoic acid",
+    "p-methoxybenzoic acid > benzoic acid > p-chlorobenzoic acid > p-nitrobenzoic acid",
+    "p-nitrobenzoic acid > p-chlorobenzoic acid > benzoic acid > p-methoxybenzoic acid",
+    "benzoic acid > p-nitrobenzoic acid > p-methoxybenzoic acid > p-chlorobenzoic acid"
+   ],
+   "correctAnswer": "p-nitrobenzoic acid > p-chlorobenzoic acid > benzoic acid > p-methoxybenzoic acid",
+   "hint": "Electron-withdrawing groups stabilise the benzoate anion; electron-donating groups destabilise it.",
+   "explanation": "Step 1: Acidity increases when the conjugate base (substituted benzoate) is stabilised. Step 2: -NO2 is strongly electron withdrawing by both -I and -R effects, so p-nitrobenzoic acid is the strongest. Step 3: -Cl withdraws inductively (-I) more than it donates by resonance in this context, so p-chlorobenzoic acid is stronger than benzoic acid. Step 4: -OCH3 donates by resonance (+R) into the ring, destabilising the anion, so p-methoxybenzoic acid is the weakest. Hence p-NO2 > p-Cl > H > p-OCH3. Common mistake: placing p-chlorobenzoic acid below benzoic acid by considering only the +R effect of chlorine.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_024",
+   "subject": "Chemistry",
+   "topic": "Some Basic Principles of Organic Chemistry",
+   "year": 2026,
+   "question": "Which pair of species are both aromatic?",
+   "options": [
+    "Cyclopentadienyl anion and cyclooctatetraene",
+    "Cycloheptatrienyl anion and cyclopentadienyl cation",
+    "Cyclopentadienyl cation and cycloheptatrienyl cation",
+    "Cyclopentadienyl anion and cycloheptatrienyl cation"
+   ],
+   "correctAnswer": "Cyclopentadienyl anion and cycloheptatrienyl cation",
+   "hint": "Apply Huckel's rule: a planar, cyclic, fully conjugated system with (4n + 2) pi electrons.",
+   "explanation": "Step 1: The cyclopentadienyl anion C5H5- has 6 pi electrons (two double bonds plus the lone pair in the p orbital) in a planar ring, so it is aromatic. Step 2: The cycloheptatrienyl (tropylium) cation C7H7+ has 6 pi electrons in a planar conjugated ring, so it is also aromatic. Step 3: The cyclopentadienyl cation has only 4 pi electrons and is antiaromatic; cyclooctatetraene has 8 pi electrons and escapes antiaromaticity by adopting a non-planar tub shape, so it is non-aromatic. Common mistake: counting only the double-bond electrons and forgetting the lone pair or the empty p orbital that completes conjugation.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_025",
+   "subject": "Chemistry",
+   "topic": "Hydrocarbons",
+   "year": 2026,
+   "question": "Toluene is treated (i) with Cl2 in sunlight and (ii) with Cl2 in presence of FeCl3 in the dark. The major products are respectively:",
+   "options": [
+    "Benzyl chloride in (i); o- and p-chlorotoluene in (ii)",
+    "Benzyl chloride in both cases",
+    "Benzal chloride in (i); benzyl chloride in (ii)",
+    "o- and p-chlorotoluene in both cases"
+   ],
+   "correctAnswer": "Benzyl chloride in (i); o- and p-chlorotoluene in (ii)",
+   "hint": "Sunlight generates chlorine radicals; FeCl3 generates the electrophile Cl+ for ring substitution.",
+   "explanation": "Step 1: In sunlight, Cl2 undergoes homolysis to Cl radicals, which abstract a benzylic hydrogen; the benzyl radical is resonance stabilised, so side-chain chlorination gives benzyl chloride (PhCH2Cl). Step 2: With FeCl3, Cl2 is polarised to give an electrophilic chlorine species that attacks the ring by electrophilic aromatic substitution. Step 3: The -CH3 group is ortho/para directing, so o- and p-chlorotoluene are formed. Common mistake: expecting ring chlorination in sunlight or side-chain chlorination with FeCl3; the conditions decide free-radical versus electrophilic pathway.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_026",
+   "subject": "Chemistry",
+   "topic": "Hydrocarbons",
+   "year": 2026,
+   "question": "But-2-yne is reduced (i) with H2/Lindlar catalyst and (ii) with Na in liquid NH3. Each alkene is then treated with Br2. The 2,3-dibromobutane obtained is respectively:",
+   "options": [
+    "meso in both cases",
+    "racemic mixture in (i); meso in (ii)",
+    "meso in (i); racemic mixture in (ii)",
+    "racemic mixture in both cases"
+   ],
+   "correctAnswer": "racemic mixture in (i); meso in (ii)",
+   "hint": "Lindlar gives the cis alkene, dissolving metal gives the trans alkene, and bromination is anti addition.",
+   "explanation": "Step 1: H2/Lindlar catalyst reduces but-2-yne by syn addition to cis-but-2-ene; Na/liquid NH3 gives trans-but-2-ene. Step 2: Bromination proceeds through a bromonium ion with anti attack by Br-, i.e. overall anti addition. Step 3: Anti addition to the cis alkene gives the (2R,3R) and (2S,3S) pair, a racemic mixture. Step 4: Anti addition to the trans alkene gives (2R,3S), the meso compound with a plane of symmetry. Common mistake: assuming syn reduction followed by syn addition; bromination is anti, which reverses the meso/racemic outcome.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_027",
+   "subject": "Chemistry",
+   "topic": "Organic Compounds Containing Halogens",
+   "year": 2026,
+   "question": "1-Bromo-3-chloropropane is treated with one equivalent of NaCN in aqueous ethanol. The major product is:",
+   "options": [
+    "1-Chloro-3-cyanopropane is impossible because CN- attacks chlorine first",
+    "4-Bromobutanenitrile",
+    "4-Chlorobutanenitrile",
+    "Butanedinitrile"
+   ],
+   "correctAnswer": "4-Chlorobutanenitrile",
+   "hint": "Compare C-Br and C-Cl bond strengths and leaving-group ability in SN2 displacement.",
+   "explanation": "Step 1: CN- displaces a halide by SN2 attack at carbon. Step 2: Br- is a better leaving group than Cl- because the C-Br bond is weaker and Br- is more stable, so substitution occurs at the carbon bearing bromine. Step 3: The product is ClCH2CH2CH2CN, named 4-chlorobutanenitrile (the nitrile carbon is C-1). Common mistake: naming it 3-chloropropanenitrile by forgetting that the nitrile carbon is included in the parent chain, or assuming chlorine is displaced because it is more electronegative.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_028",
+   "subject": "Chemistry",
+   "topic": "Organic Compounds Containing Halogens",
+   "year": 2026,
+   "question": "2-Bromobutane is heated with potassium tert-butoxide, a bulky strong base. The major alkene formed is:",
+   "options": [
+    "2-Methylpropene, by rearrangement",
+    "No elimination occurs with a bulky base",
+    "But-2-ene, by Saytzeff's rule",
+    "But-1-ene, by Hofmann elimination"
+   ],
+   "correctAnswer": "But-1-ene, by Hofmann elimination",
+   "hint": "A bulky base has difficulty reaching the more substituted beta-hydrogen; it abstracts the more accessible one.",
+   "explanation": "Step 1: Elimination can remove a beta-hydrogen from C-1, giving but-1-ene, or from C-3, giving but-2-ene. Step 2: With a small base such as ethoxide, the more substituted and more stable but-2-ene dominates (Saytzeff). Step 3: Potassium tert-butoxide is bulky, so it preferentially abstracts the less hindered hydrogens on C-1, giving the less substituted but-1-ene as the major product (Hofmann elimination). Common mistake: applying Saytzeff's rule blindly without considering the size of the base.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_029",
+   "subject": "Chemistry",
+   "topic": "Organic Compounds Containing Oxygen",
+   "year": 2026,
+   "question": "Which compound gives a yellow precipitate with I2/NaOH (iodoform test) but does not reduce Tollens' reagent?",
+   "options": [
+    "Pentan-2-one",
+    "Propan-1-ol",
+    "Pentan-3-one",
+    "Benzaldehyde"
+   ],
+   "correctAnswer": "Pentan-2-one",
+   "hint": "The iodoform test needs a CH3CO- group (or CH3CH(OH)-); Tollens' reagent is reduced by aldehydes.",
+   "explanation": "Step 1: Pentan-2-one, CH3COCH2CH2CH3, contains the CH3CO- group, so with I2/NaOH it gives yellow CHI3. Step 2: It is a ketone, not an aldehyde, so it does not reduce Tollens' reagent. Step 3: Pentan-3-one has no CH3CO- group and gives no iodoform; benzaldehyde reduces Tollens' reagent but has no CH3CO- group; propan-1-ol gives neither test. Common mistake: thinking every ketone gives the iodoform test; only methyl ketones (and acetaldehyde/ethanol type structures) do.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_030",
+   "subject": "Chemistry",
+   "topic": "Organic Compounds Containing Oxygen",
+   "year": 2026,
+   "question": "Ethyl acetate labelled with oxygen-18 in the alkoxy oxygen, CH3C(=O)-18O-CH2CH3, is hydrolysed with aqueous acid. The 18O label is found in:",
+   "options": [
+    "Acetic acid",
+    "Ethanol",
+    "Both acetic acid and ethanol equally",
+    "Water"
+   ],
+   "correctAnswer": "Ethanol",
+   "hint": "Decide whether the acyl-oxygen bond or the alkyl-oxygen bond breaks during ester hydrolysis.",
+   "explanation": "Step 1: In acid-catalysed ester hydrolysis, water attacks the carbonyl carbon forming a tetrahedral intermediate. Step 2: The bond that breaks is the acyl-oxygen bond, i.e. between the carbonyl carbon and the alkoxy oxygen. Step 3: The labelled alkoxy oxygen therefore leaves with the ethyl group, so ethanol, CH3CH2-18OH, carries the label, while acetic acid contains oxygen from water and the original carbonyl oxygen. Common mistake: assuming the alkyl-oxygen bond breaks, which would put the label in acetic acid; isotope labelling experiments prove acyl-oxygen cleavage.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_031",
+   "subject": "Chemistry",
+   "topic": "Organic Compounds Containing Oxygen",
+   "year": 2026,
+   "question": "Phenol reacts (i) with CHCl3 and aqueous NaOH, then acid work-up, and (ii) with CO2/NaOH under pressure, then acid work-up. The major products are respectively:",
+   "options": [
+    "Picric acid in (i); salicylic acid in (ii)",
+    "Salicylic acid in (i); salicylaldehyde in (ii)",
+    "Salicylaldehyde in (i); salicylic acid in (ii)",
+    "Benzoic acid in both cases"
+   ],
+   "correctAnswer": "Salicylaldehyde in (i); salicylic acid in (ii)",
+   "hint": "Reaction (i) is the Reimer-Tiemann reaction; reaction (ii) is Kolbe's reaction.",
+   "explanation": "Step 1: With CHCl3/aqueous NaOH, dichlorocarbene is generated and attacks the phenoxide ring at the ortho position; hydrolysis of the resulting -CHCl2 group gives an aldehyde, salicylaldehyde (o-hydroxybenzaldehyde). This is the Reimer-Tiemann reaction. Step 2: With CO2/NaOH under pressure, carboxylation occurs ortho to the phenoxide oxygen; acidification gives salicylic acid (o-hydroxybenzoic acid). This is Kolbe's reaction. Common mistake: interchanging the two named reactions; chloroform introduces -CHO, carbon dioxide introduces -COOH.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_032",
+   "subject": "Chemistry",
+   "topic": "Organic Compounds Containing Nitrogen",
+   "year": 2026,
+   "question": "Nitrobenzene is reduced (i) with Sn/HCl, (ii) with Zn dust and aqueous NH4Cl, and (iii) with Zn dust and NaOH. The major products are respectively:",
+   "options": [
+    "Phenylhydroxylamine; aniline; azobenzene",
+    "Aniline; azobenzene; phenylhydroxylamine",
+    "Azobenzene; aniline; phenylhydroxylamine",
+    "Aniline; phenylhydroxylamine; azobenzene"
+   ],
+   "correctAnswer": "Aniline; phenylhydroxylamine; azobenzene",
+   "hint": "The medium controls how far the reduction of the nitro group proceeds and whether coupling occurs.",
+   "explanation": "Step 1: Strong acidic reduction with Sn/HCl (or Fe/HCl) reduces nitrobenzene completely to aniline. Step 2: Neutral reduction with Zn/NH4Cl stops at phenylhydroxylamine, PhNHOH. Step 3: In alkaline medium with Zn/NaOH, the partially reduced intermediates (nitrosobenzene and phenylhydroxylamine) condense and are further reduced to azobenzene, Ph-N=N-Ph. Common mistake: assuming every reducing agent gives aniline; the product depends critically on whether the medium is acidic, neutral or alkaline.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_033",
+   "subject": "Chemistry",
+   "topic": "Organic Compounds Containing Nitrogen",
+   "year": 2026,
+   "question": "The correct order of basic strength of p-toluidine, aniline, p-chloroaniline and p-nitroaniline is:",
+   "options": [
+    "p-toluidine > aniline > p-chloroaniline > p-nitroaniline",
+    "aniline > p-toluidine > p-nitroaniline > p-chloroaniline",
+    "p-chloroaniline > p-toluidine > aniline > p-nitroaniline",
+    "p-nitroaniline > p-chloroaniline > aniline > p-toluidine"
+   ],
+   "correctAnswer": "p-toluidine > aniline > p-chloroaniline > p-nitroaniline",
+   "hint": "Basicity depends on availability of the nitrogen lone pair; electron-donating groups raise it, withdrawing groups lower it.",
+   "explanation": "Step 1: In aniline the -NH2 lone pair is delocalised into the ring, making it a weak base. Step 2: A p-CH3 group donates electrons (+I and hyperconjugation), increasing electron density on nitrogen, so p-toluidine is more basic than aniline. Step 3: p-Cl withdraws inductively overall, reducing basicity below aniline. Step 4: p-NO2 withdraws strongly by -I and -R, pulling the lone pair into conjugation with the nitro group, so p-nitroaniline is by far the weakest base. Hence p-toluidine > aniline > p-chloroaniline > p-nitroaniline. Common mistake: treating -Cl as purely electron donating through resonance and placing p-chloroaniline above aniline.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_034",
+   "subject": "Chemistry",
+   "topic": "Biomolecules",
+   "year": 2026,
+   "question": "Glycine has pKa1 = 2.34 (carboxyl group) and pKa2 = 9.60 (ammonium group). Its isoelectric point and the predominant form at pH 7 are respectively:",
+   "options": [
+    "pI = 11.94; zwitterion, +H3N-CH2-COO-",
+    "pI = 5.97; zwitterion, +H3N-CH2-COO-",
+    "pI = 5.97; cation, +H3N-CH2-COOH",
+    "pI = 7.00; anion, H2N-CH2-COO-"
+   ],
+   "correctAnswer": "pI = 5.97; zwitterion, +H3N-CH2-COO-",
+   "hint": "The isoelectric point is the average of the two pKa values; compare pH 7 with both pKa values to fix protonation.",
+   "explanation": "Step 1: pI = (pKa1 + pKa2)/2 = (2.34 + 9.60)/2 = 5.97. Step 2: At pH 7, which is above pKa1 = 2.34, the carboxyl group is deprotonated to -COO-. Step 3: pH 7 is below pKa2 = 9.60, so the amino group remains protonated as -NH3+. Step 4: The predominant form is therefore the zwitterion +H3N-CH2-COO-, with zero net charge. Common mistake: writing glycine at neutral pH as H2N-CH2-COOH; in aqueous solution the internal proton transfer gives the zwitterion.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_chem_035",
+   "subject": "Chemistry",
+   "topic": "Principles Related to Practical Chemistry",
+   "year": 2026,
+   "question": "A salt solution on warming with dilute H2SO4 evolves a gas that turns acidified K2Cr2O7 solution from orange to green. The anion present is most likely:",
+   "options": [
+    "Nitrate, NO3-",
+    "Carbonate, CO3^2-",
+    "Sulphite, SO3^2-",
+    "Chloride, Cl-"
+   ],
+   "correctAnswer": "Sulphite, SO3^2-",
+   "hint": "Identify the gas: it must be a reducing gas that converts Cr(VI) to Cr(III).",
+   "explanation": "Step 1: Sulphite with dilute acid gives sulphur dioxide: SO3^2- + 2H+ -> SO2 + H2O. Step 2: SO2 is a reducing agent and reduces orange dichromate, Cr2O7^2- (Cr +6), to green Cr3+ ions. Step 3: Carbonate gives CO2, which also turns limewater milky like SO2 but does not reduce dichromate; chloride and nitrate do not evolve such a gas with dilute H2SO4. Common mistake: relying only on the limewater test, which both CO2 and SO2 pass; the dichromate colour change distinguishes sulphite from carbonate.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_001",
+   "subject": "Maths",
+   "topic": "Sets, Relations and Functions",
+   "year": 2026,
+   "question": "Let A = {1, 2, 3, 4}. The number of relations on A that are reflexive and symmetric but not transitive is",
+   "options": [
+    "64",
+    "42",
+    "49",
+    "56"
+   ],
+   "correctAnswer": "49",
+   "hint": "Count all reflexive symmetric relations first, then subtract those that are also transitive.",
+   "explanation": "Step 1: Reflexivity forces all 4 diagonal pairs (a,a) to be present. Step 2: For the 6 unordered off-diagonal pairs {a,b}, symmetry means (a,b) and (b,a) are either both present or both absent, giving 2^6 = 64 reflexive symmetric relations. Step 3: A reflexive, symmetric and transitive relation is exactly an equivalence relation, and equivalence relations on a 4-element set correspond to partitions of the set. The number of partitions is the Bell number B4 = 15 (1 + 6 + 3 + 4 + 1 by block-size type). Step 4: Hence the required number is 64 - 15 = 49. Common mistake: Subtracting only the identity and universal relations; every partition gives a transitive reflexive symmetric relation, not just those two.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_002",
+   "subject": "Maths",
+   "topic": "Sets, Relations and Functions",
+   "year": 2026,
+   "question": "If f(x) = sqrt(log_{1/3}((2x - 1)/(x + 2))) + 1/sqrt(x^2 - 4x + 3), then the sum of all integers in the domain of f is",
+   "options": [
+    "0",
+    "3",
+    "6",
+    "10"
+   ],
+   "correctAnswer": "0",
+   "hint": "Impose both conditions separately; remember the logarithm has base less than 1, so its inequality reverses.",
+   "explanation": "Step 1: For the logarithm term we need (2x - 1)/(x + 2) > 0 and log_{1/3}((2x - 1)/(x + 2)) >= 0. Since the base 1/3 is less than 1, the second condition gives 0 < (2x - 1)/(x + 2) <= 1. Step 2: The inequality (2x - 1)/(x + 2) <= 1 is equivalent to (x - 3)/(x + 2) <= 0, i.e. -2 < x <= 3; combined with positivity of the fraction this leaves 1/2 < x <= 3. Step 3: The second term needs x^2 - 4x + 3 > 0, i.e. (x - 1)(x - 3) > 0, so x < 1 or x > 3. Step 4: Intersecting gives 1/2 < x < 1, which contains no integer at all, so the sum of integers in the domain is 0. Common mistake: Treating log_{1/3}(t) >= 0 as t >= 1; for a base below 1 the inequality direction flips, giving t <= 1, and also forgetting that x = 1 and x = 3 are excluded by the denominator.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_003",
+   "subject": "Maths",
+   "topic": "Complex Numbers and Quadratic Equations",
+   "year": 2026,
+   "question": "If a complex number z satisfies |z - 1| = 2|z + 1|, then the sum of the maximum and minimum possible values of |z| is",
+   "options": [
+    "7/2",
+    "4",
+    "3",
+    "10/3"
+   ],
+   "correctAnswer": "10/3",
+   "hint": "Square both sides to see that the locus is a circle; then read off its centre and radius.",
+   "explanation": "Step 1: Write z = x + iy and square: (x - 1)^2 + y^2 = 4[(x + 1)^2 + y^2]. Step 2: Expanding and simplifying gives 3x^2 + 3y^2 + 10x + 3 = 0, i.e. x^2 + y^2 + (10/3)x + 1 = 0. Step 3: This is the circle with centre (-5/3, 0) and radius sqrt(25/9 - 1) = 4/3. Step 4: The farthest point of this circle from the origin is at distance 5/3 + 4/3 = 3, and the nearest point is at distance 5/3 - 4/3 = 1/3. Step 5: The required sum is 3 + 1/3 = 10/3. Common mistake: Reading the locus as a perpendicular bisector (that happens only when the two moduli are equal); here the factor 2 makes it an Apollonius circle.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_004",
+   "subject": "Maths",
+   "topic": "Complex Numbers and Quadratic Equations",
+   "year": 2026,
+   "question": "Let alpha and beta be the roots of x^2 - 5x + 3 = 0. If u = alpha + 1/beta and v = beta + 1/alpha, then u^2 + v^2 equals",
+   "options": [
+    "256/9",
+    "304/9",
+    "32",
+    "100/3"
+   ],
+   "correctAnswer": "304/9",
+   "hint": "Find u + v and uv from Vieta's formulas; do not solve for alpha and beta individually.",
+   "explanation": "Step 1: By Vieta's formulas, alpha + beta = 5 and alpha*beta = 3. Step 2: u + v = (alpha + beta) + (1/alpha + 1/beta) = 5 + (alpha + beta)/(alpha*beta) = 5 + 5/3 = 20/3. Step 3: uv = (alpha + 1/beta)(beta + 1/alpha) = alpha*beta + alpha/alpha + beta/beta + 1/(alpha*beta) = 3 + 1 + 1 + 1/3 = 16/3. Step 4: Therefore u^2 + v^2 = (u + v)^2 - 2uv = 400/9 - 32/3 = 400/9 - 96/9 = 304/9. Common mistake: Expanding uv as alpha*beta + 1/(alpha*beta) only and dropping the two cross terms alpha/alpha and beta/beta, each of which equals 1.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_005",
+   "subject": "Maths",
+   "topic": "Complex Numbers and Quadratic Equations",
+   "year": 2026,
+   "question": "Let z1, z2, z3, z4 be the four roots of z^4 + z^3 + z^2 + z + 1 = 0. Then [(1 - z1)(1 - z2)(1 - z3)(1 - z4)] / [(1 + z1)(1 + z2)(1 + z3)(1 + z4)] equals",
+   "options": [
+    "1/5",
+    "1",
+    "2",
+    "5"
+   ],
+   "correctAnswer": "5",
+   "hint": "Write the polynomial in factored form and substitute two special values of the variable.",
+   "explanation": "Step 1: Let P(z) = z^4 + z^3 + z^2 + z + 1 = (z - z1)(z - z2)(z - z3)(z - z4), since the leading coefficient is 1. Step 2: Substituting z = 1 gives P(1) = 5 = (1 - z1)(1 - z2)(1 - z3)(1 - z4). Step 3: Substituting z = -1 gives P(-1) = 1 - 1 + 1 - 1 + 1 = 1 = (-1 - z1)(-1 - z2)(-1 - z3)(-1 - z4) = (1 + z1)(1 + z2)(1 + z3)(1 + z4), because there are four minus signs. Step 4: Hence the required ratio is 5/1 = 5. Common mistake: Losing a sign in Step 3; with an even number of factors the product (-1 - zi) equals the product (1 + zi), with no overall minus sign.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_006",
+   "subject": "Maths",
+   "topic": "Matrices and Determinants",
+   "year": 2026,
+   "question": "Let A be a real 3 x 3 matrix such that A^T A = I and det(A) = -1, where I is the identity matrix. Then det(I + A) equals",
+   "options": [
+    "-2",
+    "-1",
+    "0",
+    "2"
+   ],
+   "correctAnswer": "0",
+   "hint": "Take transpose inside the determinant and use A^T A = I to relate det(I + A) to itself.",
+   "explanation": "Step 1: Since a matrix and its transpose have the same determinant, det(I + A) = det((I + A)^T) = det(I + A^T). Step 2: Now I + A^T = A^T A + A^T = A^T (A + I), using A^T A = I. Step 3: Taking determinants, det(I + A^T) = det(A^T) det(A + I) = det(A) det(I + A), because det(A^T) = det(A). Step 4: With det(A) = -1 this gives det(I + A) = -det(I + A), so det(I + A) = 0. Common mistake: Assuming det(I + A) = 1 + det(A); determinants do not distribute over addition, which is exactly why the transpose trick is needed.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_007",
+   "subject": "Maths",
+   "topic": "Matrices and Determinants",
+   "year": 2026,
+   "question": "For A = [[2, 0, 1], [1, 3, 0], [0, 1, 2]], the trace of A^{-1} equals",
+   "options": [
+    "16/13",
+    "7/13",
+    "1",
+    "13/16"
+   ],
+   "correctAnswer": "16/13",
+   "hint": "The diagonal entries of A^{-1} are the principal cofactors of A divided by det(A).",
+   "explanation": "Step 1: Compute det(A) by expanding along the first row: 2*(3*2 - 0*1) - 0 + 1*(1*1 - 3*0) = 12 + 1 = 13, so A is invertible. Step 2: The diagonal entries of adj(A) are the principal cofactors: C11 = 3*2 - 0*1 = 6, C22 = 2*2 - 1*0 = 4 and C33 = 2*3 - 0*1 = 6. Step 3: Since A^{-1} = adj(A)/det(A), the trace of A^{-1} is (C11 + C22 + C33)/det(A) = (6 + 4 + 6)/13 = 16/13. Common mistake: Using the diagonal entries of A itself (2 + 3 + 2 = 7) in the numerator; the trace of the inverse uses cofactors, and the transpose in adj(A) does not affect diagonal entries.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_008",
+   "subject": "Maths",
+   "topic": "Permutations and Combinations",
+   "year": 2026,
+   "question": "The number of onto functions f from {1, 2, 3, 4, 5, 6, 7} to {1, 2, 3, 4, 5} such that f(1) = f(2) is",
+   "options": [
+    "1500",
+    "1800",
+    "2400",
+    "1200"
+   ],
+   "correctAnswer": "1800",
+   "hint": "Glue 1 and 2 into a single element; then count onto maps from a 6-element set to a 5-element set.",
+   "explanation": "Step 1: Because f(1) = f(2), the pair {1, 2} behaves as one single domain element, so we must count onto functions from an effective 6-element set to a 5-element set. Step 2: An onto map from 6 elements to 5 values must send exactly one pair of domain elements to a common value and all others to distinct values; the pair can be chosen in C(6, 2) = 15 ways. Step 3: The 5 resulting groups can be assigned the 5 values in 5! = 120 ways. Step 4: The total is 15 x 120 = 1800. Common mistake: Counting onto functions from 7 elements first and then imposing f(1) = f(2) as if it were independent; gluing first is what makes the count exact.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_009",
+   "subject": "Maths",
+   "topic": "Permutations and Combinations",
+   "year": 2026,
+   "question": "Ten points lie in a plane, exactly five of them are collinear and no other three are collinear. The number of sets of four of these points, no three collinear, that can serve as the vertices of a quadrilateral is",
+   "options": [
+    "159",
+    "210",
+    "145",
+    "155"
+   ],
+   "correctAnswer": "155",
+   "hint": "Start with all 4-point subsets and remove those containing three or four of the collinear points.",
+   "explanation": "Step 1: The total number of 4-point subsets is C(10, 4) = 210. Step 2: A subset is degenerate if it contains at least three of the five collinear points. Exactly three collinear points can be chosen in C(5, 3) = 10 ways and the fourth point from the remaining 5 points in 5 ways, giving 50 subsets. Step 3: Subsets of four collinear points can be chosen in C(5, 4) = 5 ways. Step 4: Hence the valid sets number 210 - 50 - 5 = 155. Common mistake: Forgetting the all-four-collinear subsets, or counting a subset with exactly three collinear points more than once.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_010",
+   "subject": "Maths",
+   "topic": "Binomial Theorem and Its Simple Applications",
+   "year": 2026,
+   "question": "The constant term in the expansion of (x^2 + 1/x + 2)^6 is",
+   "options": [
+    "576",
+    "480",
+    "544",
+    "559"
+   ],
+   "correctAnswer": "559",
+   "hint": "Use the multinomial term: choose a factors of x^2, b factors of 1/x and c factors of 2 with a + b + c = 6 and 2a - b = 0.",
+   "explanation": "Step 1: A general term comes from taking x^2 from a brackets, 1/x from b brackets and 2 from c brackets, where a + b + c = 6; its coefficient is 6!/(a! b! c!) x 2^c and its power of x is x^(2a - b). Step 2: For the constant term we need b = 2a, so 3a <= 6 and a = 0, 1 or 2. Step 3: If a = 0, b = 0, c = 6, the contribution is 2^6 = 64. If a = 1, b = 2, c = 3, the contribution is 6!/(1! 2! 3!) x 2^3 = 60 x 8 = 480. If a = 2, b = 4, c = 0, the contribution is 6!/(2! 4! 0!) = 15. Step 4: Adding, the constant term is 64 + 480 + 15 = 559. Common mistake: Setting a = b for the constant term; the power contributed by x^2 is 2a, so the balance condition is b = 2a, not a = b.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_011",
+   "subject": "Maths",
+   "topic": "Binomial Theorem and Its Simple Applications",
+   "year": 2026,
+   "question": "The value of the sum over r = 0 to 12 of C(12, r)/(r + 2) is",
+   "options": [
+    "8191/182",
+    "98305/182",
+    "4095/91",
+    "16383/182"
+   ],
+   "correctAnswer": "98305/182",
+   "hint": "Write 1/(r + 2) as the integral of x^(r+1) from 0 to 1 and sum the binomial series inside the integral.",
+   "explanation": "Step 1: Since the integral from 0 to 1 of x^(r+1) dx equals 1/(r + 2), the required sum S equals the integral from 0 to 1 of x(1 + x)^12 dx, by summing C(12, r) x^(r+1) = x(1 + x)^12 term by term. Step 2: Substitute u = 1 + x, so x = u - 1 and the limits become u = 1 to u = 2; then S = integral from 1 to 2 of (u - 1)u^12 du = [u^14/14 - u^13/13] from 1 to 2. Step 3: Evaluating, S = (2^14/14 - 2^13/13) - (1/14 - 1/13) = 8192/7 - 8192/13 + 1/182. Step 4: Combining over the denominator 182 gives (8192 x 26 - 8192 x 14 + 1)/182 = 98305/182. Common mistake: Using 1/(r + 2) = integral of x^(r+2) (wrong power), which shifts the whole computation; the correct integrand is x^(r+1).",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_012",
+   "subject": "Maths",
+   "topic": "Sequence and Series",
+   "year": 2026,
+   "question": "Three distinct numbers a, b, c are in geometric progression, and a + b, b + c, c + a are in arithmetic progression. The common ratio of the geometric progression is",
+   "options": [
+    "2",
+    "3",
+    "-2",
+    "-1/2"
+   ],
+   "correctAnswer": "-2",
+   "hint": "Write b = ar and c = ar^2, then impose the AP condition on the three pairwise sums.",
+   "explanation": "Step 1: Let the common ratio be r, so b = ar and c = ar^2 with a nonzero (otherwise all three numbers would be 0, contradicting distinctness). Step 2: The AP condition says 2(b + c) = (a + b) + (c + a) = 2a + b + c, which simplifies to b + c = 2a. Step 3: Dividing by a gives r + r^2 = 2, i.e. r^2 + r - 2 = 0, so (r + 2)(r - 1) = 0 and r = 1 or r = -2. Step 4: r = 1 would make a = b = c, contradicting distinctness, so r = -2. Common mistake: Keeping r = 1 as a valid answer; the word 'distinct' in the question is there precisely to reject it.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_013",
+   "subject": "Maths",
+   "topic": "Sequence and Series",
+   "year": 2026,
+   "question": "If S = sum over k = 1 to 9 of tan^(-1)(1/(k^2 + k + 1)), using principal values, then tan(S) equals",
+   "options": [
+    "9/10",
+    "9/11",
+    "10/11",
+    "1"
+   ],
+   "correctAnswer": "9/11",
+   "hint": "Recognise each term as a difference of two inverse tangents: tan^(-1)(k + 1) - tan^(-1)(k).",
+   "explanation": "Step 1: For each k, tan^(-1)(k + 1) - tan^(-1)(k) = tan^(-1)(((k + 1) - k)/(1 + k(k + 1))) = tan^(-1)(1/(k^2 + k + 1)), and the difference lies in (0, pi/2), so no multiple of pi needs to be added. Step 2: Hence the sum telescopes: S = tan^(-1)(10) - tan^(-1)(1) = tan^(-1)(10) - pi/4. Step 3: Therefore tan(S) = (10 - 1)/(1 + 10 x 1) = 9/11, using the tangent subtraction formula. Common mistake: Applying the inverse-tangent subtraction formula without checking the branch; here each difference is acute, which is what makes the telescoping valid with principal values.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_014",
+   "subject": "Maths",
+   "topic": "Sequence and Series",
+   "year": 2026,
+   "question": "The value of the infinite series 1^2/2 + 2^2/2^2 + 3^2/2^3 + 4^2/2^4 + ... is",
+   "options": [
+    "8",
+    "4",
+    "5",
+    "6"
+   ],
+   "correctAnswer": "6",
+   "hint": "Differentiate the geometric series twice, or subtract half the series from itself twice to reduce the power of n.",
+   "explanation": "Step 1: Let S = sum over n >= 1 of n^2/2^n. Then S/2 = sum over n >= 1 of n^2/2^(n+1) = sum over n >= 2 of (n - 1)^2/2^n. Step 2: Subtracting, S - S/2 = 1/2 + sum over n >= 2 of [n^2 - (n - 1)^2]/2^n = sum over n >= 1 of (2n - 1)/2^n, since 2n - 1 also gives the n = 1 term correctly. Step 3: Apply the same trick to T = sum (2n - 1)/2^n: T - T/2 = 1/2 + sum over n >= 2 of 2/2^n = 1/2 + 1 = 3/2, so T = 3. Step 4: From Step 2, S/2 = T = 3, hence S = 6. Common mistake: Subtracting only once and stopping at the arithmetico-geometric series sum (2n - 1)/2^n; the reduction must be applied twice to reach a pure geometric series.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_015",
+   "subject": "Maths",
+   "topic": "Limit, Continuity and Differentiability",
+   "year": 2026,
+   "question": "The limit as x tends to 0 of (e^(sin x) - e^x)/x^3 equals",
+   "options": [
+    "-1/6",
+    "0",
+    "1/6",
+    "-1/3"
+   ],
+   "correctAnswer": "-1/6",
+   "hint": "Factor out e^x and use sin x = x - x^3/6 + higher-order terms.",
+   "explanation": "Step 1: Write e^(sin x) - e^x = e^x (e^(sin x - x) - 1). Step 2: As x tends to 0, sin x - x = -x^3/6 + O(x^5), so e^(sin x - x) - 1 is asymptotic to sin x - x, i.e. to -x^3/6, using e^t - 1 ~ t for small t. Step 3: Also e^x tends to 1, so the quotient (e^(sin x) - e^x)/x^3 tends to -1/6. Common mistake: Replacing sin x by x at the start, which makes the numerator look like 0; the whole limit is decided by the cubic term in the expansion of sin x.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_016",
+   "subject": "Maths",
+   "topic": "Limit, Continuity and Differentiability",
+   "year": 2026,
+   "question": "Let f(x) = x^2 if x is rational and f(x) = -x^2 if x is irrational. The number of points at which f is differentiable is",
+   "options": [
+    "0",
+    "2",
+    "1",
+    "infinitely many"
+   ],
+   "correctAnswer": "1",
+   "hint": "Squeeze |f(x)| between 0 and x^2 near 0; away from 0 use rational and irrational sequences approaching the point.",
+   "explanation": "Step 1: For every real x, |f(x)| = x^2, so |f(x) - f(0)|/|x - 0| = |x|, which tends to 0 as x tends to 0. Hence f is differentiable at 0 with f'(0) = 0. Step 2: Fix any x0 nonzero. Approaching x0 through rational numbers gives f values tending to x0^2, while approaching through irrational numbers gives f values tending to -x0^2. Since x0^2 and -x0^2 are different, f is not even continuous at x0. Step 3: A function that is not continuous at a point cannot be differentiable there, so f is differentiable at exactly one point, namely x = 0. Common mistake: Claiming f is nowhere differentiable because it is defined by two formulas; the factor x^2 forces both formulas to agree to second order at the origin.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_017",
+   "subject": "Maths",
+   "topic": "Limit, Continuity and Differentiability",
+   "year": 2026,
+   "question": "The slope of the tangent to the curve x^3 + y^3 - 3xy = 0 at the point (3/2, 3/2) is",
+   "options": [
+    "0",
+    "1",
+    "-2",
+    "-1"
+   ],
+   "correctAnswer": "-1",
+   "hint": "Differentiate implicitly with respect to x, treating y as a function of x, then substitute the point.",
+   "explanation": "Step 1: First check the point lies on the curve: (3/2)^3 + (3/2)^3 - 3*(3/2)*(3/2) = 27/4 - 27/4 = 0, so yes. Step 2: Differentiating x^3 + y^3 - 3xy = 0 with respect to x gives 3x^2 + 3y^2 y' - 3y - 3x y' = 0, where y' = dy/dx. Step 3: At x = y = 3/2 this becomes 27/4 + (27/4) y' - 9/2 - (9/2) y' = 0, i.e. 9/4 + (9/4) y' = 0. Step 4: Hence y' = -1, which is the slope of the tangent. Common mistake: Differentiating the term -3xy as -3y' or -3x alone; it is a product, so both -3y and -3x y' must appear.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_018",
+   "subject": "Maths",
+   "topic": "Integral Calculus",
+   "year": 2026,
+   "question": "The value of the integral from 0 to pi of dx/(5 + 4 cos x) is",
+   "options": [
+    "pi/4",
+    "pi/3",
+    "2pi/5",
+    "pi/2"
+   ],
+   "correctAnswer": "pi/3",
+   "hint": "Use the substitution t = tan(x/2), which turns cos x into a rational function of t.",
+   "explanation": "Step 1: With t = tan(x/2) we have cos x = (1 - t^2)/(1 + t^2) and dx = 2 dt/(1 + t^2); as x runs from 0 to pi, t runs from 0 to infinity. Step 2: The integrand becomes [2/(1 + t^2)] / [5 + 4(1 - t^2)/(1 + t^2)] dt = 2 dt/(9 + t^2). Step 3: Hence the integral equals 2 times the integral from 0 to infinity of dt/(t^2 + 9) = 2 x [ (1/3) tan^(-1)(t/3) ] from 0 to infinity = 2 x (1/3)(pi/2) = pi/3. Common mistake: Forgetting the factor 2 in dx = 2 dt/(1 + t^2), or stopping the t-limits at tan(pi/2) as if it were finite instead of infinity.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_019",
+   "subject": "Maths",
+   "topic": "Integral Calculus",
+   "year": 2026,
+   "question": "The value of the integral from 0 to 1 of x^2 sqrt(1 - x^2) dx is",
+   "options": [
+    "1/6",
+    "pi/32",
+    "pi/16",
+    "pi/8"
+   ],
+   "correctAnswer": "pi/16",
+   "hint": "Substitute x = sin(theta); the integrand becomes a product of sin^2 and cos^2.",
+   "explanation": "Step 1: Put x = sin(theta), so dx = cos(theta) d(theta) and sqrt(1 - x^2) = cos(theta) for theta in [0, pi/2]; the limits become theta = 0 to theta = pi/2. Step 2: The integral becomes the integral from 0 to pi/2 of sin^2(theta) cos^2(theta) d(theta). Step 3: Since sin(theta) cos(theta) = (1/2) sin(2theta), the integrand is (1/4) sin^2(2theta) = (1/8)(1 - cos(4theta)). Step 4: Integrating from 0 to pi/2, the cos(4theta) term contributes 0, leaving (1/8)(pi/2) = pi/16. Common mistake: Dropping one factor of cos(theta) — one comes from sqrt(1 - x^2) and the other from dx — which changes the answer completely.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_020",
+   "subject": "Maths",
+   "topic": "Integral Calculus",
+   "year": 2026,
+   "question": "A continuous function f satisfies f(x) = x + integral from 0 to 1 of (x - t) f(t) dt for all real x. Then f(1) equals",
+   "options": [
+    "14/13",
+    "4/3",
+    "5/13",
+    "1"
+   ],
+   "correctAnswer": "14/13",
+   "hint": "Name the two unknown constants A = integral of f and B = integral of t f(t), then solve for them.",
+   "explanation": "Step 1: Let A = integral from 0 to 1 of f(t) dt and B = integral from 0 to 1 of t f(t) dt. Then f(x) = x + xA - B. Step 2: Integrating over [0, 1] gives A = 1/2 + A/2 - B, so A/2 + B = 1/2. Step 3: Multiplying f(x) = x + xA - B by x and integrating gives B = 1/3 + A/3 - B/2, so 3B/2 = 1/3 + A/3. Step 4: Solving the two equations: from Step 2, B = 1/2 - A/2; substituting gives 3/4 - 3A/4 = 1/3 + A/3, hence A = 5/13 and B = 4/13. Step 5: Therefore f(1) = 1 + A - B = 1 + 5/13 - 4/13 = 14/13. Common mistake: Treating the integral as a function of x that must be differentiated; it is just two constants A and B, and the problem is a pair of linear equations.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_021",
+   "subject": "Maths",
+   "topic": "Differential Equations",
+   "year": 2026,
+   "question": "The solution of dy/dx = -(y e^(xy) + 2x)/(x e^(xy) + 3y^2) with y(0) = 1 satisfies y(1) equal to",
+   "options": [
+    "1",
+    "-1",
+    "0",
+    "1/2"
+   ],
+   "correctAnswer": "0",
+   "hint": "Look for a function F(x, y) whose partial derivatives are the numerator and denominator expressions.",
+   "explanation": "Step 1: Rewrite the equation as (y e^(xy) + 2x) dx + (x e^(xy) + 3y^2) dy = 0. Step 2: Observe that F(x, y) = e^(xy) + x^2 + y^3 satisfies F_x = y e^(xy) + 2x and F_y = x e^(xy) + 3y^2, so the equation is exact and F(x, y) is constant along solutions. Step 3: The initial condition y(0) = 1 gives the constant F(0, 1) = 1 + 0 + 1 = 2. Step 4: At x = 1 we need e^y + 1 + y^3 = 2, i.e. e^y + y^3 = 1. The function e^y + y^3 is strictly increasing and equals 1 at y = 0, so y(1) = 0 is the unique value. Common mistake: Trying to separate variables or use an integrating factor; the exactness is visible once you notice that e^(xy) differentiates to y e^(xy) and x e^(xy) in the two variables.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_022",
+   "subject": "Maths",
+   "topic": "Differential Equations",
+   "year": 2026,
+   "question": "The solution of dy/dx - y/x = x^2/y with y(1) = sqrt(3) and y > 0 satisfies y(2) equal to",
+   "options": [
+    "sqrt(20)/3",
+    "4",
+    "sqrt(5)",
+    "2 sqrt(5)"
+   ],
+   "correctAnswer": "2 sqrt(5)",
+   "hint": "Multiply through by y and substitute u = y^2 to linearise the equation.",
+   "explanation": "Step 1: Multiplying by y gives y dy/dx - y^2/x = x^2. Step 2: Put u = y^2, so du/dx = 2y dy/dx and the equation becomes (1/2) du/dx - u/x = x^2, i.e. du/dx - (2/x) u = 2x^2. Step 3: The integrating factor is e^(integral of -2/x dx) = 1/x^2, so d/dx (u/x^2) = 2, giving u/x^2 = 2x + C and u = 2x^3 + C x^2. Step 4: y(1) = sqrt(3) gives u(1) = 3 = 2 + C, so C = 1. Step 5: At x = 2, u = 16 + 4 = 20, and since y > 0, y(2) = sqrt(20) = 2 sqrt(5). Common mistake: Forgetting the factor 1/2 from du/dx = 2y dy/dx, which corrupts every later step; also taking the negative square root despite the condition y > 0.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_023",
+   "subject": "Maths",
+   "topic": "Co-ordinate Geometry",
+   "year": 2026,
+   "question": "Two tangents are drawn from the point P(3, 4) to the circle x^2 + y^2 = 9. The area of the triangle formed by the two tangents and their chord of contact is",
+   "options": [
+    "144/25",
+    "192/25",
+    "48/5",
+    "96/25"
+   ],
+   "correctAnswer": "192/25",
+   "hint": "Find the tangent length, the chord length and the distance from P to the chord using the right triangle O-T-P.",
+   "explanation": "Step 1: The circle has centre O = (0, 0) and radius r = 3, and |OP| = 5, so each tangent has length sqrt(25 - 9) = 4. Step 2: In the right triangle formed by O, a point of contact T and P, the chord of contact is perpendicular to OP; its half-length is r x (tangent length)/|OP| = 3 x 4/5 = 12/5, so the chord has length 24/5. Step 3: The distance from O to the chord is r^2/|OP| = 9/5, so the distance from P to the chord is 5 - 9/5 = 16/5. Step 4: The triangle with the chord as base and P as apex has area (1/2) x (24/5) x (16/5) = 192/25. Common mistake: Using the distance from O to the chord (9/5) as the height of the triangle instead of the distance from P to the chord (16/5).",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_024",
+   "subject": "Maths",
+   "topic": "Co-ordinate Geometry",
+   "year": 2026,
+   "question": "A focal chord of the parabola y^2 = 12x makes an angle of 60 degrees with the axis of the parabola. The length of this focal chord is",
+   "options": [
+    "16",
+    "18",
+    "24",
+    "12"
+   ],
+   "correctAnswer": "16",
+   "hint": "Use the parametric points (3t^2, 6t); for a focal chord the parameters satisfy t1 t2 = -1.",
+   "explanation": "Step 1: For y^2 = 12x we have 4a = 12, so a = 3 and points on the parabola are (3t^2, 6t). Let the endpoints of the focal chord have parameters t1 and t2; since the chord passes through the focus, t1 t2 = -1. Step 2: The slope of the chord is 6(t1 - t2)/[3(t1^2 - t2^2)] = 2/(t1 + t2), and this equals tan(60 degrees) = sqrt(3), so t1 + t2 = 2/sqrt(3). Step 3: Then (t1 - t2)^2 = (t1 + t2)^2 - 4 t1 t2 = 4/3 + 4 = 16/3. Step 4: The chord length is sqrt([3(t1^2 - t2^2)]^2 + [6(t1 - t2)]^2) = 3|t1 - t2| sqrt((t1 + t2)^2 + 4) = 3 x (4/sqrt(3)) x (4/sqrt(3)) = 16. Common mistake: Using the latus-rectum length 4a = 12; that is only the focal chord perpendicular to the axis, and an inclined focal chord is longer.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_025",
+   "subject": "Maths",
+   "topic": "Co-ordinate Geometry",
+   "year": 2026,
+   "question": "For the triangle with vertices (0, 0), (6, 0) and (2, 4), the distance between its orthocentre and its circumcentre is",
+   "options": [
+    "1",
+    "sqrt(2)",
+    "2",
+    "2 sqrt(2)"
+   ],
+   "correctAnswer": "sqrt(2)",
+   "hint": "Find the orthocentre from two altitudes and the circumcentre from two perpendicular bisectors.",
+   "explanation": "Step 1: Let A = (0, 0), B = (6, 0), C = (2, 4). Since AB is horizontal, the altitude from C is the vertical line x = 2. Step 2: The slope of AC is 2, so the altitude from B has slope -1/2 and equation y = -(1/2)(x - 6); at x = 2 this gives y = 2. Hence the orthocentre is H = (2, 2). Step 3: The perpendicular bisector of AB is x = 3. The midpoint of AC is (1, 2) and AC has slope 2, so its perpendicular bisector is y - 2 = -(1/2)(x - 1); at x = 3 this gives y = 1. Hence the circumcentre is O = (3, 1). Step 4: The distance HO = sqrt((3 - 2)^2 + (1 - 2)^2) = sqrt(2). Common mistake: Confusing the orthocentre with the centroid ((8/3, 4/3)); altitudes and medians meet at different points unless the triangle is equilateral.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_026",
+   "subject": "Maths",
+   "topic": "Three-Dimensional Geometry",
+   "year": 2026,
+   "question": "The line r = (1, 2, 3) + t(2, -1, 2) meets the plane x + 2y + 2z = 19 at the point P. The distance of P from the origin is",
+   "options": [
+    "sqrt(62)",
+    "sqrt(70)",
+    "sqrt(74)",
+    "9"
+   ],
+   "correctAnswer": "sqrt(74)",
+   "hint": "Substitute the parametric point into the plane equation to find t, then compute the modulus of the position vector.",
+   "explanation": "Step 1: A general point of the line is (1 + 2t, 2 - t, 3 + 2t). Step 2: Substituting into the plane equation gives (1 + 2t) + 2(2 - t) + 2(3 + 2t) = 19, i.e. 11 + 4t = 19, so t = 2. Note the coefficient 4 is the dot product of the direction vector (2, -1, 2) with the plane normal (1, 2, 2), and it is nonzero, so the line is not parallel to the plane and meets it exactly once. Step 3: With t = 2, P = (5, 0, 7). Step 4: The distance from the origin is sqrt(25 + 0 + 49) = sqrt(74). Common mistake: Substituting only the direction vector into the plane equation and forgetting the base point (1, 2, 3), which contributes the constant 11.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_027",
+   "subject": "Maths",
+   "topic": "Three-Dimensional Geometry",
+   "year": 2026,
+   "question": "The plane x/2 + y/3 + z/6 = 1 meets the coordinate axes at A, B and C. The area of triangle ABC is",
+   "options": [
+    "6 sqrt(14)",
+    "7 sqrt(2)",
+    "14",
+    "3 sqrt(14)"
+   ],
+   "correctAnswer": "3 sqrt(14)",
+   "hint": "Read off the intercepts, form two edge vectors of the triangle and take half the magnitude of their cross product.",
+   "explanation": "Step 1: The intercepts are A = (2, 0, 0), B = (0, 3, 0) and C = (0, 0, 6). Step 2: Two edge vectors are AB = (-2, 3, 0) and AC = (-2, 0, 6). Step 3: Their cross product is AB x AC = (3*6 - 0*0, 0*(-2) - (-2)*6, (-2)*0 - 3*(-2)) = (18, 12, 6), whose magnitude is sqrt(324 + 144 + 36) = sqrt(504) = 6 sqrt(14). Step 4: The area of triangle ABC is half of this, namely 3 sqrt(14). Common mistake: Forgetting the factor 1/2 and reporting the parallelogram area 6 sqrt(14) instead of the triangle area.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_028",
+   "subject": "Maths",
+   "topic": "Vector Algebra",
+   "year": 2026,
+   "question": "Unit vectors a and b satisfy a . b = 1/2. Then |(a + 2b) x (2a - b)| equals",
+   "options": [
+    "5 sqrt(3)/2",
+    "5/2",
+    "3 sqrt(3)",
+    "sqrt(3)/2"
+   ],
+   "correctAnswer": "5 sqrt(3)/2",
+   "hint": "Expand the cross product using a x a = b x b = 0 and b x a = -a x b, then find |a x b| from the dot product.",
+   "explanation": "Step 1: Expanding, (a + 2b) x (2a - b) = 2(a x a) - (a x b) + 4(b x a) - 2(b x b) = -a x b - 4(a x b) = -5(a x b). Step 2: Since a and b are unit vectors with a . b = 1/2, the angle between them is 60 degrees, so |a x b| = sin(60 degrees) = sqrt(3)/2. Step 3: Therefore |(a + 2b) x (2a - b)| = 5 sqrt(3)/2. Common mistake: Treating b x a as equal to a x b instead of its negative, which gives the wrong coefficient (-1 + 4 = 3 instead of -5).",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_029",
+   "subject": "Maths",
+   "topic": "Vector Algebra",
+   "year": 2026,
+   "question": "Let a = (1, 2, 0), b = (2, 0, 1) and c = (1, -1, 2). One unit vector lying in the plane spanned by a and b and perpendicular to c is",
+   "options": [
+    "(2, 2, 1)/3",
+    "(1, -1, 2)/sqrt(6)",
+    "(4, 1, 2)/sqrt(21)",
+    "(6, 8, 1)/sqrt(101)"
+   ],
+   "correctAnswer": "(6, 8, 1)/sqrt(101)",
+   "hint": "Write the vector as alpha a + beta b, impose perpendicularity to c, then normalise.",
+   "explanation": "Step 1: A general vector in the span of a and b is v = alpha(1, 2, 0) + beta(2, 0, 1) = (alpha + 2 beta, 2 alpha, beta). Step 2: Perpendicularity to c = (1, -1, 2) requires v . c = (alpha + 2 beta) - 2 alpha + 2 beta = -alpha + 4 beta = 0, so alpha = 4 beta. Step 3: Taking beta = 1 gives v = (6, 8, 1), with |v| = sqrt(36 + 64 + 1) = sqrt(101). Step 4: Hence a unit vector with the required properties is (6, 8, 1)/sqrt(101) (its negative also works, but is not among the options). Common mistake: Taking v parallel to a x b; that vector is perpendicular to the plane of a and b, whereas the required vector must lie inside that plane.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_030",
+   "subject": "Maths",
+   "topic": "Vector Algebra",
+   "year": 2026,
+   "question": "Vectors a, b, c satisfy the scalar triple product [a b c] = 6. Then [(a + b) (b + c) (c + a)] equals",
+   "options": [
+    "12",
+    "18",
+    "24",
+    "6"
+   ],
+   "correctAnswer": "12",
+   "hint": "Expand the determinant by multilinearity; every term with a repeated vector vanishes.",
+   "explanation": "Step 1: By multilinearity of the scalar triple product, [(a + b) (b + c) (c + a)] expands into 8 terms, each a triple product of one choice from each bracket. Step 2: Any term containing the same vector twice is zero, which kills six of the eight terms (for example [a b a] = 0 and [b b c] = 0). Step 3: The surviving terms are [a b c] and [b c a], and cyclic permutation does not change a scalar triple product, so [b c a] = [a b c] = 6. Step 4: Hence the total is 6 + 6 = 12. Common mistake: Expanding only partially and keeping terms like [a c a] as if they were nonzero; a triple product with a repeated vector is always zero.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_031",
+   "subject": "Maths",
+   "topic": "Statistics and Probability",
+   "year": 2026,
+   "question": "A set of 20 observations has mean 10 and variance 9. If two observations equal to 8 and 12 are removed, the variance of the remaining 18 observations is",
+   "options": [
+    "89/9",
+    "8",
+    "86/9",
+    "9"
+   ],
+   "correctAnswer": "86/9",
+   "hint": "Recover the sum and the sum of squares from the mean and variance, subtract the removed values, then recompute.",
+   "explanation": "Step 1: The sum of the 20 observations is 20 x 10 = 200, and since variance = (sum of squares)/20 - mean^2, the sum of squares is 20 x (9 + 100) = 2180. Step 2: Removing 8 and 12 leaves a sum of 180 over 18 observations, so the new mean is still 10, and a sum of squares of 2180 - 64 - 144 = 1972. Step 3: The new variance is 1972/18 - 10^2 = 986/9 - 900/9 = 86/9. Common mistake: Averaging the old variance with something, or forgetting that the mean stays 10 only because 8 and 12 are symmetric about 10; the sum-of-squares route works regardless.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_032",
+   "subject": "Maths",
+   "topic": "Statistics and Probability",
+   "year": 2026,
+   "question": "A fair die is thrown repeatedly until a six appears for the first time. The probability that at most three throws are needed is",
+   "options": [
+    "1/2",
+    "91/216",
+    "125/216",
+    "19/36"
+   ],
+   "correctAnswer": "91/216",
+   "hint": "Use the complement: no six in the first three throws.",
+   "explanation": "Step 1: Each throw independently shows a six with probability 1/6 and fails to show a six with probability 5/6. Step 2: Needing more than three throws means the first three throws all fail, which has probability (5/6)^3 = 125/216. Step 3: Hence the probability that at most three throws are needed is 1 - 125/216 = 91/216. Common mistake: Adding 1/6 + 1/6 + 1/6 = 1/2; the events 'six on throw 1', 'six on throw 2' and 'six on throw 3' must be weighted by the preceding failures, which the complement argument handles automatically.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_033",
+   "subject": "Maths",
+   "topic": "Statistics and Probability",
+   "year": 2026,
+   "question": "Bag I contains 4 red and 3 black balls, and Bag II contains 2 red and 4 black balls. One ball is transferred at random from Bag I to Bag II, and then one ball is drawn at random from Bag II. The probability that the drawn ball is red is",
+   "options": [
+    "18/49",
+    "3/7",
+    "20/49",
+    "2/7"
+   ],
+   "correctAnswer": "18/49",
+   "hint": "Condition on the colour of the transferred ball and apply the law of total probability.",
+   "explanation": "Step 1: The transferred ball is red with probability 4/7 and black with probability 3/7. Step 2: If a red ball is transferred, Bag II then has 3 red and 4 black balls, so the draw is red with probability 3/7. If a black ball is transferred, Bag II has 2 red and 5 black balls, so the draw is red with probability 2/7. Step 3: By total probability, P(red) = (4/7)(3/7) + (3/7)(2/7) = 12/49 + 6/49 = 18/49. Common mistake: Using Bag II's original composition (2 red out of 6) for the draw; after the transfer Bag II always contains 7 balls, and its red count depends on what was transferred.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_034",
+   "subject": "Maths",
+   "topic": "Trigonometry",
+   "year": 2026,
+   "question": "The number of distinct solutions of sin x + sin 2x + sin 3x = 0 in the interval [0, 2pi] is",
+   "options": [
+    "5",
+    "6",
+    "7",
+    "8"
+   ],
+   "correctAnswer": "7",
+   "hint": "Group sin x + sin 3x using the sum-to-product formula to factor out sin 2x.",
+   "explanation": "Step 1: sin x + sin 3x = 2 sin 2x cos x, so the equation becomes 2 sin 2x cos x + sin 2x = sin 2x (2 cos x + 1) = 0. Step 2: sin 2x = 0 in [0, 2pi] gives x = 0, pi/2, pi, 3pi/2, 2pi, five solutions. Step 3: 2 cos x + 1 = 0 gives cos x = -1/2, so x = 2pi/3 or x = 4pi/3, two further solutions, neither coinciding with those in Step 2. Step 4: The total number of distinct solutions is 5 + 2 = 7. Common mistake: Cancelling sin 2x from both sides and losing its five solutions, or forgetting the endpoints 0 and 2pi, which are both included in the interval.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
+  },
+  {
+   "id": "daily_20261229_math_035",
+   "subject": "Maths",
+   "topic": "Trigonometry",
+   "year": 2026,
+   "question": "The positive solution of tan^(-1)(x) + tan^(-1)(2x) = pi/4, using principal values, is",
+   "options": [
+    "(sqrt(17) - 3)/2",
+    "1/3",
+    "(3 - sqrt(17))/4",
+    "(sqrt(17) - 3)/4"
+   ],
+   "correctAnswer": "(sqrt(17) - 3)/4",
+   "hint": "Take tangent of both sides, solve the resulting quadratic, then check the branch and the sign.",
+   "explanation": "Step 1: Taking tangents, [x + 2x]/[1 - x(2x)] = tan(pi/4) = 1, so 3x = 1 - 2x^2, i.e. 2x^2 + 3x - 1 = 0. Step 2: The roots are x = [-3 + sqrt(9 + 8)]/4 = (sqrt(17) - 3)/4 and x = (-3 - sqrt(17))/4; only the first is positive. Step 3: Verify the branch: for x = (sqrt(17) - 3)/4, which is about 0.28, both tan^(-1)(x) and tan^(-1)(2x) lie in (0, pi/4), so their sum lies in (0, pi/2) and has tangent 1, hence equals pi/4 exactly, with no added multiple of pi. Common mistake: Accepting the negative root as well, or not checking that the inverse-tangent addition formula has not shifted the sum by pi.",
+   "syllabus": "jee-main-2026",
+   "source": "daily-2026-12-29"
   }
  ]
 }

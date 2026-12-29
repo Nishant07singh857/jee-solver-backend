@@ -3,7 +3,7 @@
 Replaces the old client-side assessment page that showed every user
 the same fabricated score/rank. This is a *diagnostic*: it measures
 subject-wise strengths from a balanced 30-question sample
-(10 per subject) of the 362-question JEE Main 2026 bank and
+(10 per subject) of the 462-question JEE Main 2026 bank and
 awards **no coins** -- paying
 for a diagnostic would incentivise gaming the measurement, and the
 mock test already owns the coin economy.
