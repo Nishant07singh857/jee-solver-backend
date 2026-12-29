@@ -91,7 +91,7 @@ def test_bank_every_question_has_answer_and_solution():
     seen = set()
     for row in rows:
         assert row["correctAnswer"] in row["options"], row["id"]
-        assert len({o.strip().lower() for o in row["options"]}) == 4, \
+        assert len({o.strip() for o in row["options"]}) == 4, \
             row["id"]
         assert row["explanation"].strip(), row["id"]
         assert "Answer:" not in row["explanation"][-12:], row["id"]

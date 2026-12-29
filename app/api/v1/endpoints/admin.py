@@ -302,7 +302,7 @@ def _approval_problem(data: dict):
     if (
         not isinstance(options, list) or len(options) != 4
         or any(not isinstance(o, str) or not o.strip() for o in options)
-        or len({o.strip().lower() for o in options}) != 4
+        or len({o.strip() for o in options}) != 4
     ):
         return "options must be 4 distinct non-empty texts"
     answer_index = data.get("answer_index")
@@ -564,7 +564,7 @@ def admin_import_questions(
             continue
         options = [o.strip() for o in item.options]
         if any(not o or len(o) > 1000 for o in options) or \
-                len({o.lower() for o in options}) != 4:
+                len({o.strip() for o in options}) != 4:
             invalid.append({
                 "index": index,
                 "reason": "options must be 4 distinct non-empty texts",

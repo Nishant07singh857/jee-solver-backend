@@ -209,7 +209,7 @@ def _normalize(items: List[Dict[str, Any]], subject: str, fallback_topic: Option
                 continue
             # Duplicate options (incl. a duplicated correct option)
             # make scoring ambiguous -- drop the question (H3/H4).
-            if len({o.strip().lower() for o in opts}) != 4:
+            if len({o.strip() for o in opts}) != 4:
                 continue
             topic = _clean_text(q.get("topic"), 100) or fallback_topic or "Mixed"
             # Topic becomes part of a Firestore doc id in progress;
@@ -476,7 +476,7 @@ def _valid_bank_question(q_data: Any, allow_quarantined: bool = False) -> Option
     if any(_clean_text(o, 1000) is None for o in opts):
         return None
     options = [o.strip()[:1000] for o in opts]
-    if len({o.lower() for o in options}) != 4:
+    if len({o.strip() for o in options}) != 4:
         return None
     ai = q_data.get("answer_index")
     if isinstance(ai, bool) or not isinstance(ai, int) or not (0 <= ai < 4):

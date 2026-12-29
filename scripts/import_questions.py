@@ -70,7 +70,7 @@ def validate_rows(rows: list):
         if not isinstance(options, list) or len(options) != 4 or any(
                 not isinstance(o, str) or not o.strip() or len(o) > 1000
                 for o in options) \
-                or len({o.strip().lower() for o in options}) != 4:
+                or len({o.strip() for o in options}) != 4:
             reject("options must be 4 distinct non-empty texts")
             continue
         options = [o.strip() for o in options]

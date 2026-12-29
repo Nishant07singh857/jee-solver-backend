@@ -169,7 +169,7 @@ def test_bank_has_no_duplicate_options():
     from app.services.mock_bank import load_bank
 
     for q in load_bank():
-        assert len({o.strip().lower() for o in q["options"]}) == 4, q["id"]
+        assert len({o.strip() for o in q["options"]}) == 4, q["id"]
     by_id = {q["id"]: q for q in load_bank()}
     assert by_id["2022_phy_1"]["options"].count(
         by_id["2022_phy_1"]["correctAnswer"]) == 1

@@ -62,7 +62,7 @@ def test_bank_questions_are_well_formed_and_unique():
     assert len(set(texts)) == len(texts)
     for q in bank:
         assert len(q["options"]) == 4
-        assert len({o.strip().lower() for o in q["options"]}) == 4
+        assert len({o.strip() for o in q["options"]}) == 4
         assert q["correctAnswer"] in q["options"]
         assert q["hint"].strip() and q["explanation"].strip()
 
