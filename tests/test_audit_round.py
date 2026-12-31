@@ -85,9 +85,9 @@ def test_bank_every_question_has_answer_and_solution():
     data = json.loads(
         (BACKEND_ROOT / "app/data/mock_question_bank.json").read_text())
     rows = data["questions"]
-    assert len(rows) == 465
+    assert len(rows) == 565
     served = [r for r in rows if r["syllabus"] == "jee-main-2026"]
-    assert len(served) == 462
+    assert len(served) == 562
     seen = set()
     for row in rows:
         assert row["correctAnswer"] in row["options"], row["id"]
