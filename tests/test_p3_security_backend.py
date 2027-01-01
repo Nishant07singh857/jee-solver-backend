@@ -408,7 +408,7 @@ def test_upload_strips_metadata_first_frame(client):
     img.save(buf, format="JPEG", exif=b"Exif\x00\x00" + b"x" * 100)
     seen = {}
 
-    def fake_generate(contents):
+    def fake_generate(contents, **kwargs):
         seen["image"] = contents[1]
         return "solution"
 

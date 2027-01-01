@@ -519,7 +519,7 @@ def test_mentor_premium_string_does_not_pass(client, db, monkeypatch):
         return ""
 
     monkeypatch.setattr(mentor, "rag_context", fake_rag)
-    monkeypatch.setattr(mentor, "generate_text", lambda prompt: "ok bhai")
+    monkeypatch.setattr(mentor, "generate_text", lambda prompt, **kwargs: "ok bhai")
     resp = client.post("/api/v1/mentor/ask",
                        json={"query": "rotation samjhao"},
                        headers=USER1)

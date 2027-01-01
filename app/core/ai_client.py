@@ -42,7 +42,10 @@ GROQ_DEFAULT_MODEL = "qwen/qwen3.8-27b"
 GROQ_DEFAULT_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
 
 MAX_PROMPT_CHARS = 100_000
-MAX_OUTPUT_TOKENS = 2048
+# Default cap sized for a full step-wise answer (given -> steps ->
+# Final Answer -> Remember) so it is not cut off mid-working;
+# answer calls also pass a floor (app/core/answer_format.py).
+MAX_OUTPUT_TOKENS = 4096
 DEFAULT_TIMEOUT_SECONDS = 25
 HARD_TIMEOUT_CAP_SECONDS = 25.0
 # Share of the budget the primary may consume when a backup is
@@ -392,14 +395,21 @@ def extract_text(ai_resp: dict) -> str:
     return text
 
 
-def generate_text(contents, timeout_seconds=None) -> str:
+def generate_text(contents, timeout_seconds=None,
+                  min_output_tokens=0) -> str:
     """Generate text from a prompt string or [prompt, PIL image] list.
 
+    ``min_output_tokens`` floors the output cap (answer calls pass
+    it so a step-wise answer cannot be truncated by a low
+    ``AI_MAX_OUTPUT_TOKENS``); the overall deadline is unchanged.
     Raises AINotConfigured / AITimeout / AIUnavailable; the raw
     provider detail is logged (sanitised) and never propagates.
     An empty completion is AIUnavailable, not a fabricated answer.
     """
-    result = chat_completion(contents, timeout_seconds=timeout_seconds)
+    result = chat_completion(
+        contents, timeout_seconds=timeout_seconds,
+        min_output_tokens=min_output_tokens,
+    )
     text = extract_text(result)
     if not text:
         logger.error("%s returned an empty completion", result["provider"])

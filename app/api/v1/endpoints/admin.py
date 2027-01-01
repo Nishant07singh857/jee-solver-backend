@@ -53,6 +53,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from firebase_admin import firestore
 
+from app.core.answer_format import explanation_format_problem
 from app.core.auth import require_admin
 from app.core.firestore_txn import txn_get
 from app.core.rate_limit import (
@@ -311,10 +312,7 @@ def _approval_problem(data: dict):
         legacy = data.get("correctAnswer")
         if legacy not in options:
             return "no valid answer key (answer_index / correctAnswer)"
-    explanation = data.get("explanation")
-    if not isinstance(explanation, str) or not explanation.strip():
-        return "explanation (solution) is missing"
-    return None
+    return explanation_format_problem(data.get("explanation"))
 
 def _review_question(question_id: str, decision: str, current_user: dict,
                      reason=None):
@@ -597,6 +595,10 @@ def admin_import_questions(
                 "index": index,
                 "reason": "explanation (solution) is required -- no question enters the database without answer + solution",
             })
+            continue
+        format_problem = explanation_format_problem(item.explanation)
+        if format_problem:
+            invalid.append({"index": index, "reason": format_problem})
             continue
         question = item.question.strip()
         content_hash = _content_hash(item.subject, question)

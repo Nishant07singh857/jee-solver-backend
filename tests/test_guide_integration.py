@@ -26,7 +26,7 @@ def test_ai_output_token_cap_bounds():
     with mock.patch.dict(os.environ, {"AI_MAX_OUTPUT_TOKENS": "999999"}):
         assert ai_client._output_token_cap() == 8192
     with mock.patch.dict(os.environ, {"AI_MAX_OUTPUT_TOKENS": "junk"}):
-        assert ai_client._output_token_cap() == 2048
+        assert ai_client._output_token_cap() == 4096
     with mock.patch.dict(os.environ, {"AI_MAX_OUTPUT_TOKENS": "512"}):
         assert ai_client._output_token_cap() == 512
 

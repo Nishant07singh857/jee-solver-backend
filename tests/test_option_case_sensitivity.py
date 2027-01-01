@@ -44,7 +44,7 @@ def _bank_entry(options):
         "id": "case_test_1", "subject": "Physics", "topic": "Optics",
         "question": "Radius r wali ring ka moment of inertia?",
         "options": options, "correctAnswer": options[1],
-        "hint": "h", "explanation": "e", "difficulty": "Medium",
+        "hint": "h", "explanation": "Step 1: diya gaya data rakho. Step 2: formula se hisaab karo. Final answer: b. Common mistake: unit bhoolna.", "difficulty": "Medium",
         "year": 2026,
     }
 
@@ -90,7 +90,7 @@ def _approval_row(options):
     return {
         "subject": "Physics", "topic": "Optics",
         "question": "Radius r wali ring ka moment of inertia?",
-        "options": options, "answer_index": 1, "explanation": "e",
+        "options": options, "answer_index": 1, "explanation": "Step 1: diya gaya data rakho. Step 2: formula se hisaab karo. Final answer: b. Common mistake: unit bhoolna.",
     }
 
 
@@ -107,7 +107,7 @@ def test_admin_import_case_differing_options(client, db, admin_claim):
         return {"questions": [{
             "subject": "Physics", "topic": "Optics", "question": question,
             "options": options, "answer_index": 1,
-            "hint": "h", "explanation": "e",
+            "hint": "h", "explanation": "Step 1: diya gaya data rakho. Step 2: formula se hisaab karo. Final answer: b. Common mistake: unit bhoolna.",
         }]}
 
     resp = client.post(
@@ -176,7 +176,7 @@ def test_import_script_case_differing_options():
         return {
             "subject": "Physics", "topic": "Optics", "question": question,
             "options": options, "answer_index": 1,
-            "hint": "h", "explanation": "e",
+            "hint": "h", "explanation": "Step 1: diya gaya data rakho. Step 2: formula se hisaab karo. Final answer: b. Common mistake: unit bhoolna.",
         }
 
     valid, invalid, duplicates = module.validate_rows([
