@@ -61,6 +61,8 @@ from app.core.auth import get_current_user
 
 logger = logging.getLogger(__name__)
 
+_prod_no_redis_warned = False
+
 _DEFAULT_MAX_REQUESTS = 20
 _DEFAULT_WINDOW_SECONDS = 600
 _DEFAULT_HEAVY_WEIGHT = 4
@@ -284,6 +286,18 @@ def check_rate_limit(uid: str, weight: int = 1, bucket: str = "llm",
     if window_seconds is None:
         window_seconds = default_window
     redis_url = os.getenv("REDIS_URL", "").strip()
+    if not redis_url and os.getenv("APP_ENV", "").strip().lower() == "production":
+        # Ek baar saaf chetaavni: bina Redis limit per-instance hai,
+        # restart par reset hoti hai. Single instance par chalega,
+        # scale se pehle REDIS_URL zaroori hai.
+        global _prod_no_redis_warned
+        if not _prod_no_redis_warned:
+            _prod_no_redis_warned = True
+            logger.warning(
+                "APP_ENV=production but REDIS_URL is not set: rate "
+                "limits are per-instance in-memory and reset on "
+                "restart. Set REDIS_URL before scaling out."
+            )
     if redis_url:
         try:
             client = _get_redis_client(redis_url)
