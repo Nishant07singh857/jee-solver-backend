@@ -45,9 +45,9 @@ the parts that are limited or not finished yet — see
   /api/v1/users/mock/submit` scores them (+4 correct / −1 incorrect /
   0 unattempted) and awards `50 + 2 × correct` coins, at most once
   per attempt and once per user per UTC day. The current question
-  bank is **662 served questions** (Physics 214, Chemistry 238,
-  Maths 210 — har JEE Main syllabus unit ke kam se kam 3) in
-  `app/data/mock_question_bank.json` (665 rows total, 3
+  bank is **762 served questions** (Physics 244, Chemistry 278,
+  Maths 240 — har JEE Main syllabus unit ke kam se kam 3) in
+  `app/data/mock_question_bank.json` (765 rows total, 3
   Advanced-only kabhi serve nahi hote). Roz 100 naye sawal verified hokar bank raaste se judte hain
   jab tak Firestore pool sync ki pahunch na mile (docs/DATABASE.md). No percentile is computed (there is no
   cohort data to compute one from).
@@ -256,7 +256,7 @@ returns `410` and awards nothing. Use the mock start/submit flow.
 
 ## Known limitations
 
-- **Bank 662 served sawal hai** (har syllabus unit ke kam se kam 3); full
+- **Bank 762 served sawal hai** (har syllabus unit ke kam se kam 3); full
   75-question paper ke liye mock bank se sample karta hai, aur
   roz ke import se bank badhta hai.
 - **RAG/textbook search is off by default**: the FAISS index and its
@@ -272,7 +272,7 @@ returns `410` and awards nothing. Use the mock start/submit flow.
   waiting rooms expire after 60 seconds.
 - **Answer lookup:** mock/assessment/battle start responses never
   send the answer key and scoring/coins are server-decided, but
-  the same 662 served questions ship with answers in the frontend bundle
+  the same 762 served questions ship with answers in the frontend bundle
   for client-scored practice/offline modes, so answers can be
   looked up there. Practice/offline award no coins or rewards, so
   the lookup cannot earn anything by itself; a server-only

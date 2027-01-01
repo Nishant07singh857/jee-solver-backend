@@ -8,12 +8,13 @@ write, pehle backup — BACKUP.md).
 
 ## Sawal bank (do thikane, ek sach)
 
-- **Sach:** `app/data/mock_question_bank.json` — 665 rows,
-  662 served (Physics 214, Chemistry 238, Maths 210; har JEE Main
+- **Sach:** `app/data/mock_question_bank.json` — 765 rows,
+  762 served (Physics 244, Chemistry 278,
+  Maths 240; har JEE Main
   syllabus unit ke kam se kam 3 sawal, 54 units). 3 rows
   `jee-advanced-only` hain, kabhi serve nahi hote.
 - **Offline copy:** frontend `data/{physics,chemistry,maths}Questions.json`
-  wahi 662 served sawal hain (offline practice ke liye, jawab
+  wahi 762 served sawal hain (offline practice ke liye, jawab
   samet — jaana-boojha tradeoff: client bundle se jawab dikh
   sakta hai, par scoring/coins hamesha server tay karta hai).
   Bank badle toh dono taraf ginati/ID milao; drift test fail

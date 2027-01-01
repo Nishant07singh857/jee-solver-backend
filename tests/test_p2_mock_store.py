@@ -47,7 +47,7 @@ def _answers_for(start_body, correct_ids=(), wrong_ids=()):
 
 def test_mock_start_serves_real_bank_without_answer_key(client):
     body = _start(client)
-    # Balanced NTA-style paper sampled from the 662-question bank:
+    # Balanced NTA-style paper sampled from the 762-question bank:
     # 25 per subject, 75 total, 180 minutes.
     assert body["total"] == 75
     assert len(body["questions"]) == 75
