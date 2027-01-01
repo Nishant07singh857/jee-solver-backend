@@ -163,8 +163,9 @@ _allowed_origins = get_allowed_origins()
 app.add_middleware(
     _EnvelopeCORSMiddleware,
     allow_origins=_allowed_origins,
-    # Credentials are only ever sent to the explicit origins above.
-    allow_credentials=bool(_allowed_origins),
+    # Auth Bearer token se hai, cookie kabhi nahi jaati — isliye
+    # credentials band. Origins phir bhi explicit allowlist hi hain.
+    allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["Retry-After", "X-Request-ID"],
@@ -232,7 +233,7 @@ def _record_metric(method: str, status: int, latency_ms: float) -> None:
             del ring[: len(ring) - _LATENCY_RING_MAX]
 
 
-def _body_limit(headers: dict) -> int:
+def _body_limit(headers: dict, path: str = "") -> int:
     raw = os.getenv("MAX_REQUEST_BODY_BYTES", "").strip()
     default = 12 * 1024 * 1024  # 10 MB image + multipart overhead
     try:
@@ -245,6 +246,11 @@ def _body_limit(headers: dict) -> int:
     if "application/json" in content_type:
         # No legitimate JSON body here is anywhere near 256 KB (every
         # field is length-capped); reject abuse before JSON parsing.
+        # Ek apvaad: admin question import — 100 sawal lambe
+        # explanation ke saath 256 KB paar kar sakte hain, isliye
+        # sirf usi route ko 2 MB cap (auth+admin gate peeche hai).
+        if path.endswith("/admin/questions/import"):
+            return min(limit, 2 * 1024 * 1024)
         return min(limit, _JSON_BODY_LIMIT)
     return limit
 
@@ -345,6 +351,9 @@ class SecurityMiddleware:
                         b"referrer-policy", b"content-security-policy",
                         b"x-request-id",
                         b"strict-transport-security",
+                        b"permissions-policy",
+                        b"cross-origin-opener-policy",
+                        b"cross-origin-resource-policy",
                         # Runtime L-2: no server banner. (uvicorn adds
                         # its own at the protocol layer; deploy with
                         # --no-server-header / server_header=False so
@@ -360,6 +369,10 @@ class SecurityMiddleware:
                     (b"referrer-policy", b"no-referrer"),
                     (b"content-security-policy",
                      b"default-src 'none'; frame-ancestors 'none'"),
+                    (b"permissions-policy",
+                     b"camera=(), microphone=(), geolocation=(), payment=()"),
+                    (b"cross-origin-opener-policy", b"same-origin"),
+                    (b"cross-origin-resource-policy", b"same-site"),
                     (b"x-request-id", request_id.encode()),
                 ]
                 if scope.get("path", "").startswith("/api/") and not (
@@ -378,7 +391,7 @@ class SecurityMiddleware:
                 message = {**message, "headers": raw + extra}
             await send(message)
 
-        limit = _body_limit(headers)
+        limit = _body_limit(headers, scope.get("path", ""))
         # Early reject (M4): a declared Content-Length over the cap
         # is refused before reading a single body byte.
         declared = headers.get("content-length", "")

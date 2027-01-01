@@ -41,7 +41,9 @@ def test_cors_allowed_origin_gets_header(client):
     )
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == "http://localhost:3000"
-    assert resp.headers.get("access-control-allow-credentials") == "true"
+    # Audit round 2: auth Bearer token se hai, cookie nahi jaati,
+    # isliye credentials header ab nahi aana chahiye.
+    assert resp.headers.get("access-control-allow-credentials") in (None, "false")
 
 
 def test_cors_blocked_origin_gets_no_header(client):

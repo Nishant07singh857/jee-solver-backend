@@ -8,7 +8,7 @@ get a clear signal instead of a fake feedback string.
 
 import logging
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.rate_limit import enforce_write_rate_limit
 
@@ -19,9 +19,10 @@ router = APIRouter()
 
 @router.post("/check-attempt")
 async def check_attempt(
-    file: UploadFile = File(...),
     current_user: dict = Depends(enforce_write_rate_limit),
 ):
+    # File param jaan-boojh kar nahi hai: band route ko multipart
+    # parse/spool karne ki zaroorat nahi, seedha 410 mile.
     raise HTTPException(
         status_code=410,
         detail=(

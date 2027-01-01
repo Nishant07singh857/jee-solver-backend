@@ -45,6 +45,7 @@ Routes:
 
 import logging
 import re
+from typing import Annotated
 import time
 from datetime import datetime
 
@@ -457,7 +458,9 @@ def admin_undo_question_review(
 class BulkReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # Roz ke 100 sawal ek call mein approve/reject ho sakte hain.
-    questionIds: list[str] = Field(..., min_length=1, max_length=100)
+    questionIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        ..., min_length=1, max_length=100
+    )
     decision: str = Field(..., pattern=r"^(approved|rejected|pending_review)$")
     reason: str | None = Field(default=None, max_length=500)
 
@@ -505,7 +508,9 @@ class ImportQuestion(BaseModel):
     subject: str = Field(..., pattern=r"^(Physics|Chemistry|Maths)$")
     topic: str = Field(..., min_length=1, max_length=100)
     question: str = Field(..., min_length=1, max_length=5000)
-    options: list[str] = Field(..., min_length=4, max_length=4)
+    options: list[Annotated[str, Field(min_length=1, max_length=1000)]] = Field(
+        ..., min_length=4, max_length=4
+    )
     # Exactly one key form: answer_index, or correctAnswer text
     # matching one option. Stored canonically as answer_index only.
     answer_index: StrictInt | None = Field(default=None, ge=0, le=3)
