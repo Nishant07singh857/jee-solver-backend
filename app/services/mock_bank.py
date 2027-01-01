@@ -1,7 +1,8 @@
 """Server-side question bank, aligned to the JEE Main 2026 syllabus.
 
-The bank is ``app/data/mock_question_bank.json``: 465 questions, of
-which 662 are served (Physics 214, Chemistry 238, Maths 210 -- at
+The bank is ``app/data/mock_question_bank.json``: 765 questions, of
+which 762 are served (Physics 244, Chemistry 278,
+  Maths 240 -- at
 least 3 per JEE Main 2026 syllabus unit: 20 Physics + 20 Chemistry
 + 14 Maths units; daily verified rounds grow the bank). The remaining 3 cover topics removed from JEE Main
 but retained in JEE Advanced (Carnot engine, radioactive decay
@@ -16,7 +17,7 @@ syllabus, including the verified daily round of 2026-12-27
 ``hint`` / ``explanation``) before a question is sent to a client.
 The same served bank backs the mock (balanced 25/subject sample),
 the diagnostic assessment (10/subject), battles and
-``POST /questions/bank-quiz``. Honest limitation: the served 662
+``POST /questions/bank-quiz``. Honest limitation: the served 762
 questions also ship in the frontend bundle
 (``frontend/data/*Questions.json``, with answers) for offline
 practice, so a determined user can look answers up there; scoring
