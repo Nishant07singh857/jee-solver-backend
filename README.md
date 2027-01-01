@@ -128,7 +128,7 @@ Firebase credentials are missing or invalid (fail-closed).
 | `UNAUTH_RATE_LIMIT_MAX_FAILURES` / `_WINDOW_SECONDS`, `UNAUTH_TOKEN_REPLAY_LIMIT` | no | Per-IP failed-auth throttle (defaults 30 per 300s, replay 10) |
 | `TRUST_PROXY_HEADERS` | behind trusted proxy only | Trust `X-Forwarded-For` for the IP throttle; never set when clients reach the app directly |
 | `BATTLE_DAILY_COIN_CAP` | no | Max battle coins per user per UTC day (default 300, 0 = off) |
-| `AI_MAX_OUTPUT_TOKENS` | no | Hard cap on AI output tokens per call (default 2048) |
+| `AI_MAX_OUTPUT_TOKENS` | no | Hard cap on AI output tokens per call (default 4096; step-wise answer calls floor at 4096) |
 | `SENTRY_DSN`, `HEALTH_DEEP_CHECK`, `LEADERBOARD_CACHE_TTL_SECONDS` | no | Error tracking (off unset), deep `/ready` checks, leaderboard cache TTL (default 30s) |
 | `NOTIFICATION_EMAIL_PROVIDER` / `NOTIFICATION_PUSH_PROVIDER` | no | Provider names; no adapter implemented yet — unset keeps email/push in the outbox as `not_configured` |
 

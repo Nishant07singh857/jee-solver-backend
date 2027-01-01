@@ -94,7 +94,7 @@ def _import_payload(n=3):
         "question": f"Roz sawal {i}?",
         "options": ["a", "b", "c", "d"],
         "answer_index": 1,
-        "hint": "h", "explanation": "e",
+        "hint": "h", "explanation": "Step 1: diya gaya data rakho. Step 2: formula se hisaab karo. Final answer: b. Common mistake: unit bhoolna.",
     } for i in range(n)]}
 
 

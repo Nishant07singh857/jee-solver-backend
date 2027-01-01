@@ -4,7 +4,8 @@
 Reads a JSON array (or JSONL) of questions, validates every row
 the same way the admin import endpoint does -- JEE Main 2026
 syllabus topic, 4 distinct options, exactly one answer key, and a
-non-empty explanation (solution): bina jawab+solution koi sawal
+proper step-wise explanation ('Step 1:', 'Step 2:', 'Final
+answer:', 'Common mistake:'): bina jawab+solution koi sawal
 database mein nahi jaata. Valid rows land QUARANTINED as
 ``reviewStatus="pending_review"`` (deterministic content-hash id,
 duplicates skipped) and serve only after admin approval
@@ -41,6 +42,7 @@ def load_rows(path: str) -> list:
 def validate_rows(rows: list):
     """-> (valid, invalid[{index, reason}], duplicate_count)."""
     from app.api.v1.endpoints.questions import _content_hash, _generated_id
+    from app.core.answer_format import explanation_format_problem
     from app.services import mock_bank
 
     valid, invalid, seen = [], [], set()
@@ -94,6 +96,10 @@ def validate_rows(rows: list):
                 or len(explanation) > 10000:
             reject("explanation (solution) is required -- no question "
                    "enters the database without answer + solution")
+            continue
+        format_problem = explanation_format_problem(explanation)
+        if format_problem:
+            reject(format_problem)
             continue
         hint = item.get("hint")
         if hint is not None and (not isinstance(hint, str)

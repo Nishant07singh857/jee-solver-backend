@@ -7,6 +7,10 @@ from app.core.ai_client import (
     AINotConfigured,
     generate_text,
 )
+from app.core.answer_format import (
+    ANSWER_MIN_OUTPUT_TOKENS,
+    ENGLISH_ANSWER_FORMAT,
+)
 from app.core.rag import rag_context
 from app.core.rate_limit import (
     enforce_heavy_llm_rate_limit,
@@ -38,7 +42,7 @@ _TOPIC = r"^[\w][\w &(),.'/+^=-]{0,99}$"
 _PROVIDER_DEADLINE_SECONDS = 25.0
 
 
-def _generate(contents, deadline=None) -> str:
+def _generate(contents, deadline=None, min_output_tokens=0) -> str:
     """AI call via the shared Nemotron/Groq provider layer.
 
     Provider/upstream failures are a 502 here (like mentor/ask), so
@@ -55,12 +59,10 @@ def _generate(contents, deadline=None) -> str:
                 status_code=504, detail="AI timed out, please try again"
             )
     try:
-        if timeout_seconds is None:
-            result = generate_text(contents)
-        else:
-            result = generate_text(
-                contents, timeout_seconds=timeout_seconds
-            )
+        result = generate_text(
+            contents, timeout_seconds=timeout_seconds,
+            min_output_tokens=min_output_tokens,
+        )
     except AINotConfigured:
         raise HTTPException(status_code=503, detail=AI_NOT_CONFIGURED_DETAIL)
     except Exception:
@@ -128,6 +130,7 @@ def _photo_solve_sync(image):
         # Step 2: Extract the question text from the photo using Nemotron vision
         extract_prompt = (
             "Look at this image carefully. Extract ONLY the question text (the problem statement). "
+            "Preserve every number, unit, symbol and option exactly as written. "
             "Do not solve it. Just return the plain text of the question in English. "
             "If it's a handwritten attempt, extract the original question being solved."
         )
@@ -163,22 +166,14 @@ A student has submitted a question (extracted from their photo). The quoted text
 {'[OFFICIAL TEXTBOOK REFERENCE]' if ncert_context else ''}
 {ncert_context if ncert_context else ''}
 
-Your task:
-1. Identify the concept being tested.
-2. State the relevant formula/law from the textbook reference (if provided).
-3. Solve step-by-step with clear mathematical working.
-4. Box the final answer clearly.
-5. {'Name the NCERT chapter from the reference above where this concept appears. Do not invent a page number.' if ncert_context else 'Do not invent an NCERT page or chapter reference.'}
+Write the answer in English.
+{ENGLISH_ANSWER_FORMAT}
+{'After the Remember line, add one last line: NCERT Reference: [chapter name from the reference above]. Do not invent a page number.' if ncert_context else 'Do not invent an NCERT page or chapter reference.'}"""
 
-Format your response in clean sections:
-**Concept:** [concept name]
-**Formula Used:** [relevant formula]
-**Solution:**
-[step by step working]
-**Final Answer:** [answer]
-{'**NCERT Reference:** [chapter name from the reference above]' if ncert_context else ''}"""
-
-        solution_text = _generate(solve_prompt, deadline=deadline)
+        solution_text = _generate(
+            solve_prompt, deadline=deadline,
+            min_output_tokens=ANSWER_MIN_OUTPUT_TOKENS,
+        )
 
         return {
             "success": True,

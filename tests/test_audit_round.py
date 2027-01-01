@@ -104,7 +104,7 @@ def _seed_pending(db, doc_id="q_new", **overrides):
     row = {
         "subject": "Physics", "topic": "Optics",
         "question": "A lens question?", "options": ["a", "b", "c", "d"],
-        "answer_index": 2, "explanation": "because c",
+        "answer_index": 2, "explanation": "Step 1: diya gaya data rakho. Step 2: formula se hisaab karo. Final answer: b. Common mistake: unit bhoolna.",
         "source": "daily_import", "reviewStatus": "pending_review",
     }
     row.update(overrides)
@@ -165,7 +165,9 @@ def test_import_validation_100_rows():
                     "question": f"Check {i}: {i}+{k}?",
                     "options": [str(i + k), "x", "y", "z"],
                     "answer_index": 0,
-                    "explanation": f"{i}+{k}={i + k}.",
+                    "explanation": (f"Step 1: {i} aur {k} jodo. Step 2: jod "
+                                f"likho. Final answer: {i + k}. "
+                                "Common mistake: galat jod."),
                 })
     valid, invalid, duplicates = import_questions.validate_rows(rows[:100])
     assert len(valid) == 100 and invalid == [] and duplicates == 0

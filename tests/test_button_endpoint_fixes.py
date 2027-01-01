@@ -229,7 +229,7 @@ def test_photo_solve_two_calls_share_one_deadline(client, monkeypatch):
     timeouts = []
     answers = iter(["What is 2+2?", "The answer is 4."])
 
-    def slow_generate(contents, timeout_seconds=None):
+    def slow_generate(contents, timeout_seconds=None, **kwargs):
         timeouts.append(timeout_seconds)
         time.sleep(0.3)  # Each call alone fits; together they don't.
         return next(answers)

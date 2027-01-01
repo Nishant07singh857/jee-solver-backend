@@ -335,7 +335,7 @@ def test_ai_client_nemotron_first_with_model_and_timeout(monkeypatch):
     assert "integrate.api.nvidia.com" in captured["url"]
     assert captured["json"]["model"] == (
         "nvidia/nemotron-3.5-super-vl-120b-a12b")
-    assert captured["json"]["max_tokens"] == 2048
+    assert captured["json"]["max_tokens"] == 4096
     # Primary gets a slice of the 25s budget so the Groq backup
     # still has time if Nemotron hangs.
     assert 0 < captured["timeout"] <= 25

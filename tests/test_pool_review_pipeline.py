@@ -19,7 +19,7 @@ def row(qid="q1", question="A block slides; find acceleration?", **kw):
         "id": qid, "subject": "Physics", "topic": TOPIC,
         "question": question,
         "options": ["1 m/s^2", "2 m/s^2", "3 m/s^2", "4 m/s^2"],
-        "answer_index": 1, "explanation": "Newton second law se.",
+        "answer_index": 1, "explanation": "Step 1: F = 4 N rakho. Step 2: a = F/m = 2 m/s^2. Final answer: 2 m/s^2. Common mistake: mass bhoolna.",
         "hint": "F = ma yaad karo.",
         "source": "ai_generated",
     }
@@ -81,7 +81,7 @@ def test_duplicate_and_missing_explanation_blocked():
     # Sahi karke approve ho sakta hai.
     err, _ = pool.check_decision(row(explanation=""), {
         "decision": "approved", "level": "medium",
-        "corrected": {"explanation": "Poora solution."}}, set())
+        "corrected": {"explanation": "Step 1: F = 4 N rakho. Step 2: a = F/m = 2 m/s^2. Final answer: 2 m/s^2. Common mistake: mass bhoolna."}}, set())
     assert err is None
 
 

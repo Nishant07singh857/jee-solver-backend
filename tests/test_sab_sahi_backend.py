@@ -224,7 +224,7 @@ def _seed_pending(db):
             "subject": "Physics", "topic": "Optics",
             "question": "Pending?", "options": ["a", "b", "c", "d"],
             "answer_index": 1, "correctAnswer": "b",
-            "explanation": "because b", "source": "admin_import",
+            "explanation": "Step 1: diya gaya data rakho. Step 2: formula se hisaab karo. Final answer: b. Common mistake: unit bhoolna.", "source": "admin_import",
             "reviewStatus": "pending_review",
         },
     }
