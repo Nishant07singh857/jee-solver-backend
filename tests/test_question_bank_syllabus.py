@@ -2,9 +2,9 @@
 
 The bank grew from 29 to 162 served questions (exactly 3 for every
 JEE Main 2026 syllabus unit), then the verified daily round of
-2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30, 2026-12-31 and 2027-01-01 daily rounds added 100 each: 762 served
-(Physics 244, Chemistry 278,
-  Maths 240), at least 3 per unit (20 Physics + 20 Chemistry + 14 Maths).
+2026-12-27, 2026-12-28, 2026-12-29, 2026-12-30, 2026-12-31, 2027-01-01 and 2027-01-02 daily rounds added 100 each: 862 served
+(Physics 274, Chemistry 313,
+  Maths 275), at least 3 per unit (20 Physics + 20 Chemistry + 14 Maths).
 Topics removed from JEE Main but kept in JEE Advanced stay in the
 file flagged ``jee-advanced-only`` and are never served.
 """
@@ -23,9 +23,9 @@ DELETED_MAIN_CHAPTERS = {
 
 def test_bank_covers_every_syllabus_unit_with_at_least_three_questions():
     bank = mock_bank.load_bank()
-    assert len(bank) == 762
+    assert len(bank) == 862
     assert collections.Counter(q["subject"] for q in bank) == {
-        "Physics": 244, "Chemistry": 278, "Maths": 240,
+        "Physics": 274, "Chemistry": 313, "Maths": 275,
     }
     counts = collections.Counter((q["subject"], q["topic"]) for q in bank)
     for subject, units in mock_bank.SYLLABUS_UNITS.items():

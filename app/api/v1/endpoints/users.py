@@ -1840,7 +1840,7 @@ def mock_start(
     """Start a server-scored mock attempt; returns questions, no key.
 
     A balanced sample of the bank: 25 questions per subject (75
-    total, like an NTA paper) drawn at random from the 762-question
+    total, like an NTA paper) drawn at random from the 862-question
     JEE Main 2026 bank -- ``total`` says the real size plainly.
     ``difficulty="advanced"`` is closed (410): there is no separate
     advanced question set, and the old hard_mock store item is gone.

@@ -170,7 +170,7 @@ def test_bank_by_id_is_shared_and_read_only():
     # load_bank ki list caller shuffle kar sakta hai, cache surakshit.
     rows = mock_bank.load_bank()
     rows.clear()
-    assert len(mock_bank.load_bank()) == 762
+    assert len(mock_bank.load_bank()) == 862
 
 
 def test_cached_normalized_row_copy_and_identity():

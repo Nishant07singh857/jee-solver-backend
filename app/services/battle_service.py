@@ -9,7 +9,7 @@ Now the server owns the whole battle:
 
 - Matchmaking, question selection and option shuffling happen here
   from the same JEE Main 2026 bank the mock uses
-  (``app/services/mock_bank.py`` -- 762 served questions). The public battle document carries
+  (``app/services/mock_bank.py`` -- 862 served questions). The public battle document carries
   only the answer-key-free question view (no id, no correctAnswer,
   no hint/explanation); the correct indexes live in the server-only
   ``battlePrivate/{battleId}`` document, which Firestore rules
